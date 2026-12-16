@@ -63,3 +63,23 @@ _Avoid_: Pattern, heuristic.
 **Uncategorized**:
 A transaction of type income or expense with no category assigned — a real, saved state (category is nullable), surfaced in a review queue for later triage. Auto-categorization never silently assigns a category it is not confident in.
 _Avoid_: Pending, unclassified, unassigned.
+
+**Forecast**:
+A projection of future spend, per category and aggregate, produced on demand and shown as two separate projections: a trailing 3-month average and a linear-regression trend line.
+_Avoid_: Prediction, budget guess.
+
+**Insight**:
+A recurring summary the user reads without asking: a weekly (trailing 7-day) spend total with its top categories, over-budget flags, and spend versus last month. Computed on demand — no stored entity — and surfaced in the desktop or via API/MCP.
+_Avoid_: Report, digest, notification.
+
+**Alert**:
+A raised notice when a spend condition is met — over-budget, approaching budget, unusual large spend, or an upcoming scheduled transaction. Delivered in-app (desktop) and optionally to a webhook, and readable via API/MCP. Fires once per condition per period and carries read/dismiss state.
+_Avoid_: Notification, warning.
+
+**Webhook**:
+A user-configured HTTP endpoint the app POSTs an alert to when it fires: a single URL, a JSON body per event (event type, alert id, category, currency, amount, timestamp), an optional shared-secret header, and retries with backoff.
+_Avoid_: Push notification, callback.
+
+**Unusual large spend**:
+An expense that exceeds a multiple (3×) of its category's trailing 3-month average. Until enough history exists, a configured absolute threshold is used instead.
+_Avoid_: Anomaly, outlier, big purchase.
