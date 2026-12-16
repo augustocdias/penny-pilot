@@ -64,9 +64,17 @@ _Avoid_: Payee, vendor.
 A learned mapping from a canonical merchant to a category, created or updated each time the user confirms or corrects a categorization. Stored in a user-editable table; the deterministic first step of auto-categorization, applied before the model's suggestion.
 _Avoid_: Pattern, heuristic.
 
+**Confidence threshold**:
+The user-configurable gate (default 0.7) that a model's self-reported confidence must meet for auto-categorization to be applied automatically; below it the transaction stays uncategorized. Applies only to the model suggestion, never to deterministic merchant rules.
+_Avoid_: Cutoff, minimum confidence, certainty level.
+
 **Uncategorized**:
 A transaction of type income or expense with no category assigned — a real, saved state (category is nullable), surfaced in a review queue for later triage. An entry may be saved without a category (manual entry or batch ingest), which triggers auto-categorization; when the model is not confident, the transaction stays uncategorized rather than being silently assigned.
-_Avoid_: Pending, unclassified, unassigned.
+_Avoid_: Unclassified, unassigned.
+
+**Pending categorization**:
+A transaction saved without a category whose auto-categorization has not run yet because no model is configured or reachable. Its background job is parked and fires automatically once a model becomes available (on configuration change). Distinct from _uncategorized_, which means the model ran but stayed below the confidence threshold.
+_Avoid_: Queued, deferred, awaiting classification.
 
 **Forecast**:
 A projection of future spend, per category and aggregate, produced on demand and shown as two separate projections: a trailing 3-month average and a linear-regression trend line.
