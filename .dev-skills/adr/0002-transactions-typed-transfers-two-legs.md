@@ -12,3 +12,7 @@ Every transaction carries a **type** — income, expense, or transfer — orthog
 - `Income` and `Transfers` are removed from the seed-category list; income is classified by categories such as `Salary` and `Interest`.
 - The sign of a transaction derives from its type, not its category.
 - Only income and expense feed budgets and spend totals; transfers do not.
+
+## Amendment (2026-12-16) — pending legs
+
+A transfer's two legs may not both be known at creation. Batch ingestion (via API/MCP) can contain one side without its counterpart, so a transfer may be created with one leg present and the other **pending** (unfilled). The pending leg is filled later when the counterpart transaction arrives, matched by amount, date, and source/destination, with manual override. A transfer is only complete once both legs are present.

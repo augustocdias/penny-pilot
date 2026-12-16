@@ -17,8 +17,12 @@ The direction of a transaction: income, expense, or transfer. The type sets the 
 _Avoid_: Kind, flow, direction.
 
 **Transfer**:
-A movement of money between two of the user's own accounts, modeled as one transfer with two linked legs — a debit in the source account and a credit in the destination account. Excluded from spending and budget totals.
+A movement of money between two of the user's own accounts, modeled as one transfer with two linked legs — a debit in the source account and a credit in the destination account. Excluded from spending and budget totals. A leg may be **pending** (unfilled) when only one side is known, until the counterpart arrives.
 _Avoid_: Move, adjustment.
+
+**Pending leg**:
+One side of a transfer whose counterpart has not yet arrived. The transfer exists with the pending leg unfilled; it is filled later when the counterpart transaction is matched by amount, date, and source/destination, with manual override.
+_Avoid_: Missing leg, half-transfer.
 
 **Split**:
 A transaction of type income or expense allocated across multiple categories. Each allocation (split line) names one category and an amount; the lines sum to the transaction amount.
@@ -61,7 +65,7 @@ A learned mapping from a canonical merchant to a category, created or updated ea
 _Avoid_: Pattern, heuristic.
 
 **Uncategorized**:
-A transaction of type income or expense with no category assigned — a real, saved state (category is nullable), surfaced in a review queue for later triage. Auto-categorization never silently assigns a category it is not confident in.
+A transaction of type income or expense with no category assigned — a real, saved state (category is nullable), surfaced in a review queue for later triage. An entry may be saved without a category (manual entry or batch ingest), which triggers auto-categorization; when the model is not confident, the transaction stays uncategorized rather than being silently assigned.
 _Avoid_: Pending, unclassified, unassigned.
 
 **Forecast**:
