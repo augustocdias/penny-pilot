@@ -1,8 +1,8 @@
 # Multi-currency accounts
 
-**Status:** accepted
+**Status:** accepted (amended 2026-12-16)
 
-Penny Pilot supports accounts in different currencies (e.g. a EUR checking account and a USD account). Each account holds a single currency. Amounts are never merged or converted across currencies: budgets, reports and Q&A answers are per-currency, so there is no exchange-rate or base-currency machinery.
+Penny Pilot supports accounts in different currencies (e.g. a EUR checking account and a USD account). Each account holds a single currency. Amounts are never merged or converted across currencies for reporting: budgets, reports and Q&A answers are per-currency, so there is no base-currency machinery.
 
 ## Considered Options
 
@@ -12,4 +12,8 @@ Penny Pilot supports accounts in different currencies (e.g. a EUR checking accou
 
 ## Consequences
 
-No cross-currency aggregation in v1. Retrofitting combined totals later would require introducing exchange rates and a base currency.
+No cross-currency aggregation in v1; budgets, reports and Q&A stay per-currency. Retrofitting combined totals later would require introducing a base currency and automatic rate updates.
+
+## Amendment (2026-12-16)
+
+Cross-currency transfers are allowed: a transfer between accounts of different currencies records a manual exchange rate entered by the user at transfer time. The rate applies to that single transfer only and does not introduce base-currency aggregation. See ADR-0002 for the transfer model.
