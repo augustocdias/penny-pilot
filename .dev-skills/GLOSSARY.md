@@ -51,3 +51,15 @@ _Avoid_: Unit, money type.
 **Seed category**:
 One of the small editable starter categories shipped with the app.
 _Avoid_: Default category, preset.
+
+**Merchant**:
+The canonical identity of the counterparty a transaction is made with (e.g. Starbucks, Amazon), normalized from the raw payee/description string. Auto-categorization keys its learned rules on this canonical merchant; the extraction/normalization mechanism is its own open decision.
+_Avoid_: Payee, vendor.
+
+**Merchant rule**:
+A learned mapping from a canonical merchant to a category, created or updated each time the user confirms or corrects a categorization. Stored in a user-editable table; the deterministic first step of auto-categorization, applied before the model's suggestion.
+_Avoid_: Pattern, heuristic.
+
+**Uncategorized**:
+A transaction of type income or expense with no category assigned — a real, saved state (category is nullable), surfaced in a review queue for later triage. Auto-categorization never silently assigns a category it is not confident in.
+_Avoid_: Pending, unclassified, unassigned.
