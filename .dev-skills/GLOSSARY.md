@@ -87,3 +87,11 @@ _Avoid_: Push notification, callback.
 **Unusual large spend**:
 An expense that exceeds a multiple (3×) of its category's trailing 3-month average. Until enough history exists, a configured absolute threshold is used instead.
 _Avoid_: Anomaly, outlier, big purchase.
+
+**Snapshot**:
+A consistent, point-in-time copy of the entire database, produced by the backup command and used to restore. Stored as a single file.
+_Avoid_: Backup file, dump, export.
+
+**Backup backend**:
+A destination that receives every snapshot. In v1 this is a local directory; cloud services (S3, Google Drive, iCloud) are designed for and added later.
+_Avoid_: Backup target, sink, storage.
