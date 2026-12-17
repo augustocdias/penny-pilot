@@ -1,0 +1,15 @@
+# .dev-skills — track durable reference docs; ignore transient per-ticket artifacts.
+# ADRs, GLOSSARY, domain, issue-tracker, README, CODING_STANDARDS and skills/ stay tracked.
+# Specs, research and prototypes live on the tracker (issues), not in git.
+
+.dev-skills/features/
+.dev-skills/research/
+.dev-skills/prototypes/
+.dev-skills/reports/
+.dev-skills/debug/
+.dev-skills/reviews/
+.dev-skills/retros/
+.dev-skills/handoffs/
+.dev-skills/questionnaires/
+.dev-skills/wizards/
+.dev-skills/teach/
