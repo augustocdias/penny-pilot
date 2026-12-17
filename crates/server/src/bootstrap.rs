@@ -354,6 +354,10 @@ pub fn configure_with(
     secrets: Arc<dyn SecretStore>,
     base_path: &Path,
 ) -> anyhow::Result<ApplicationBuilder> {
+    // Validate here too: the end-to-end suite and any other caller build this config by hand,
+    // and discovery must never advertise a mode the routes do not enforce.
+    config.validate()?;
+
     let database = config.database_path();
     if let Some(parent) = database.parent() {
         std::fs::create_dir_all(parent)
@@ -369,6 +373,13 @@ pub fn configure_with(
 
     Ok(Application::configure()
         .with_envs(env)
+        .with_middleware(|middleware, _| {
+            // Every route under the `api` group enters the auth seam, which no-ops in mode
+            // `none` (ADR-0009).
+            middleware.api(|api| {
+                api.append(crate::auth::authenticate);
+            });
+        })
         .with_routing(|routing, _| {
             routing.api(routes::api).health(HEALTH_PATH);
         })

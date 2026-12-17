@@ -2,7 +2,10 @@
 //! middleware; the REST and MCP surfaces arrive with their own tickets.
 
 use laravel::prelude::*;
+use penny_pilot_api::Discovery;
 
+use crate::auth;
+use crate::bootstrap::AppConfig;
 use crate::categories;
 
 pub fn api(route: &mut Router) {
@@ -11,4 +14,17 @@ pub fn api(route: &mut Router) {
     route.post("/categories", categories::store);
     route.patch("/categories/{id}", categories::update);
     route.delete("/categories/{id}", categories::destroy);
+
+    // The auth seam guards the whole `api` group; discovery is exempt because a client reads
+    // the mode before it holds any credential (ADR-0009).
+    route
+        .get("/discovery", discovery)
+        .without_middleware::<auth::authenticate>();
+}
+
+/// What a client reads before it calls anything else: which auth mode to expect.
+async fn discovery(config: Inject<AppConfig>) -> Json<Discovery> {
+    Json(Discovery {
+        auth_mode: config.app.auth_mode.as_str().to_owned(),
+    })
 }

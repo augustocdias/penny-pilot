@@ -59,6 +59,14 @@ async fn health_returns_ok(app: Application) {
 }
 
 #[laravel::test(app = boot)]
+async fn discovery_reports_the_auth_mode_without_identity(app: Application) {
+    app.get("/api/discovery")
+        .await
+        .assert_ok()
+        .assert_json(json!({ "auth_mode": "none" }));
+}
+
+#[laravel::test(app = boot)]
 async fn config_toml_values_are_loaded_at_startup(app: Application) {
     let config = app.resolve::<AppConfig>().await;
 

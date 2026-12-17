@@ -1,5 +1,14 @@
 //! Transport data-transfer objects shared by the server and the typed client.
 //!
 //! A DTO appears here only where the wire shape differs from a `core` type; otherwise the
-//! core type is derived or re-exported (ADR-0013). The first one lands with the accounts
-//! API. `/health` answers with the framework's own response and needs no DTO.
+//! core type is derived or re-exported (ADR-0013). `/health` answers with the framework's
+//! own response and needs no DTO.
+
+use serde::{Deserialize, Serialize};
+
+/// `GET /api/discovery`: what a client must expect from this server (ADR-0009).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discovery {
+    /// The auth mode: `none`, `single` or `multi`. v1 only serves `none`.
+    pub auth_mode: String,
+}

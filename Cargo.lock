@@ -2823,6 +2823,9 @@ dependencies = [
 [[package]]
 name = "penny-pilot-api"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "penny-pilot-app"
@@ -2863,6 +2866,7 @@ dependencies = [
  "directories",
  "laravel-rust",
  "penny-pilot-adapters",
+ "penny-pilot-api",
  "penny-pilot-core",
  "penny-pilot-persistence",
  "serde",

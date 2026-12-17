@@ -19,7 +19,8 @@ Seven crates with a strict dependency direction (ADR-0013). Packages carry the
 | `penny-pilot-app` | `client` | gpui desktop client |
 | `penny-pilot-server` | `core`, `persistence`, `adapters`, `api` | HTTP, MCP, CLI, bootstrap |
 
-`api`, `client` and `app` are stubs until their tickets, so they carry no dependency edge yet.
+`api` holds the discovery answer; `client` and `app` are stubs until their tickets, so they
+carry no dependency edge yet.
 
 ## Run
 
@@ -27,6 +28,7 @@ Seven crates with a strict dependency direction (ADR-0013). Packages carry the
 nix develop
 cargo run -p penny-pilot-server -- serve
 curl -i http://127.0.0.1:8787/health
+curl -i http://127.0.0.1:8787/api/discovery
 ```
 
 One binary, three subcommands:

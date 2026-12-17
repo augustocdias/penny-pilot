@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 penny-pilot-adapters = { path = "../adapters" }
+penny-pilot-api = { path = "../api" }
 anyhow.workspace = true
 config = "0.15"
 penny-pilot-core = { path = "../core" }
