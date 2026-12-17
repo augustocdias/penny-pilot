@@ -3,6 +3,7 @@
 
 pub mod bootstrap;
 pub mod categories;
+pub mod error;
 pub mod routes;
 
 laravel::db::migrations!(fn migrations = "database/migrations");

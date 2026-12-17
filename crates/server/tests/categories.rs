@@ -208,6 +208,31 @@ async fn a_category_is_shown_by_id_and_an_unknown_one_is_not_found(app: Applicat
 }
 
 #[laravel::test(app = boot)]
+async fn a_rename_needs_a_name_when_the_field_is_sent(app: Application) {
+    let transport = id_named(&app, "Transport").await;
+
+    app.patch(format!("/api/categories/{transport}"))
+        .json(json!({ "name": "   " }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["name"]);
+
+    app.patch(format!("/api/categories/{transport}"))
+        .json(json!({ "name": null }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["name"]);
+
+    // A left-out name keeps the current one.
+    app.patch(format!("/api/categories/{transport}"))
+        .json(json!({ "parent_id": null }))
+        .await
+        .assert_ok();
+
+    assert_eq!(category_named(&app, "Transport").await["id"], transport);
+}
+
+#[laravel::test(app = boot)]
 async fn deleting_an_unknown_category_is_not_found(app: Application) {
     app.delete("/api/categories/999999")
         .await

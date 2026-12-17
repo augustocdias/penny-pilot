@@ -35,11 +35,12 @@ impl Category {
     }
 }
 
-/// The longest name the `category` column stores (chars, not bytes).
+/// The longest name the API accepts, in characters. SQLite stores the column as TEXT and
+/// enforces no length, so this rule is the only cap.
 pub const MAX_NAME_CHARS: usize = 255;
 
 /// Trims a requested name and refuses a blank or over-long one.
-pub fn name(requested: &str) -> Result<String> {
+pub fn validated_name(requested: &str) -> Result<String> {
     let name = requested.trim();
 
     if name.is_empty() {
@@ -130,16 +131,16 @@ mod tests {
 
     #[test]
     fn a_name_is_trimmed_and_a_blank_name_is_refused() {
-        assert_eq!(name("  Groceries ").expect("a name"), "Groceries");
-        assert!(name("   ").is_err());
+        assert_eq!(validated_name("  Groceries ").expect("a name"), "Groceries");
+        assert!(validated_name("   ").is_err());
     }
 
     #[test]
     fn a_name_is_capped_at_the_255_characters_the_column_holds() {
         // Two-byte characters, so a byte cap would refuse the longest legal name.
         let longest = "é".repeat(MAX_NAME_CHARS);
-        assert!(name(&longest).is_ok());
-        assert!(name(&format!("{longest}e")).is_err());
+        assert!(validated_name(&longest).is_ok());
+        assert!(validated_name(&format!("{longest}e")).is_err());
     }
 
     #[test]
