@@ -1,0 +1,12 @@
+//! The Penny Pilot server: one binary whose `serve`, `queue:work` and `schedule:run`
+//! subcommands share the bootstrap (ADR-0013).
+
+pub mod bootstrap;
+pub mod routes;
+
+laravel::db::migrations!(fn migrations = "database/migrations");
+
+/// Boot from `config.toml` and the OS keychain.
+pub fn configure() -> anyhow::Result<laravel::foundation::ApplicationBuilder> {
+    bootstrap::configure()
+}

@@ -1,0 +1,9 @@
+//! External I/O behind `core`'s ports: the OS keychain, model providers, backup
+//! backends and the webhook sender (ADR-0013).
+//!
+//! The skeleton ships the keychain store, the model seam, and the test doubles the
+//! end-to-end suite injects.
+
+pub mod fake;
+pub mod keyring_store;
+pub mod model;

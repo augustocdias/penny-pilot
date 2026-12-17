@@ -1,0 +1,14 @@
+[package]
+name = "penny-pilot-adapters"
+description = "External I/O behind core's ports: keychain, model providers, backups"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+penny-pilot-core = { path = "../core" }
+keyring = "4.2"
+serde.workspace = true
+tracing.workspace = true

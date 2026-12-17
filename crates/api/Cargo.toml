@@ -1,0 +1,10 @@
+[package]
+name = "penny-pilot-api"
+description = "Transport DTOs shared by the server and the typed client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

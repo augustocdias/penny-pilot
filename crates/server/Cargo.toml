@@ -1,0 +1,27 @@
+[package]
+name = "penny-pilot-server"
+description = "Penny Pilot's application server and single binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "penny-pilot"
+path = "src/main.rs"
+
+[dependencies]
+penny-pilot-adapters = { path = "../adapters" }
+anyhow.workspace = true
+config = "0.15"
+penny-pilot-core = { path = "../core" }
+directories = "6"
+laravel-rust = { version = "0.4.0", default-features = false, features = ["database-sqlite"] }
+penny-pilot-persistence = { path = "../persistence" }
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

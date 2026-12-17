@@ -1,0 +1,11 @@
+[package]
+name = "penny-pilot-client"
+description = "Typed HTTP and SSE client for the Penny Pilot API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+penny-pilot-api = { path = "../api" }

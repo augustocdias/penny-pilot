@@ -1,0 +1,41 @@
+# App/behavior configuration, read once at startup (ADR-0010).
+#
+# Copy to `$XDG_CONFIG_HOME/penny-pilot/config.toml` (usually
+# `~/.config/penny-pilot/config.toml`) or point `PENNY_PILOT_CONFIG` at it.
+# Every key is optional; the values below are the defaults.
+#
+# Secrets are not config keys. Provider API keys and OAuth client secrets live in the OS
+# keychain, and an unknown key here stops the server at startup.
+
+[app]
+# The address `serve` binds.
+bind = "127.0.0.1:8787"
+# `tracing` filter for the log channels. Request lines stay on.
+log_level = "info"
+# Reserved seam: v1 runs `none` only (ADR-0009).
+auth_mode = "none"
+# Defaults to `$XDG_DATA_HOME/penny-pilot/penny-pilot.sqlite`.
+# database_path = "/Users/you/Library/Application Support/penny-pilot/penny-pilot.sqlite"
+# backup_dir = "/Users/you/Library/Application Support/penny-pilot/backups"
+backup_retention_days = 30
+
+[model]
+# `none`, `openai`, `anthropic` or `ollama`. With `none`, categorization parks (ADR-0007).
+provider = "none"
+# endpoint = "https://api.openai.com/v1"
+# classifier_model = "gpt-5-mini"
+# reasoning_model = "gpt-5"
+confidence_threshold = 0.7
+
+[webhook]
+max_attempts = 5
+backoff_seconds = [ 30, 60, 300, 900, 3600 ]
+
+[queue]
+# Default 1, ceiling 4.
+concurrency = 1
+
+[auth]
+# OAuth client IDs; the matching secrets stay in the keychain.
+# google_client_id = "..."
+# apple_client_id = "..."

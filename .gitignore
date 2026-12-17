@@ -13,3 +13,13 @@
 .dev-skills/questionnaires/
 .dev-skills/wizards/
 .dev-skills/teach/
+
+# Rust build output and runtime files
+/target
+/result
+storage/
+.env
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm

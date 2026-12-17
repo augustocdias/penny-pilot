@@ -1,0 +1,45 @@
+//! Interfaces that external I/O implements (ADR-0013). Persistence and adapters depend
+//! on these; nothing here talks to the outside world.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use crate::{Error, Result, Secret};
+
+/// A boxed future, so a port needs no async-trait dependency.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A model's opinion about one uncategorized transaction (ADR-0006).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Suggestion {
+    pub category: String,
+    pub confidence: f32,
+}
+
+/// The fast classifier role (ADR-0003). Merchant rules run before it and need no model.
+pub trait ModelProvider: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+
+    /// Classify a canonical merchant name. `Error::ModelNotConfigured` tells the caller
+    /// to park the transaction instead of guessing.
+    fn classify(&self, merchant: &str) -> BoxFuture<'_, Result<Suggestion>>;
+}
+
+/// Secrets live in the OS keychain, never in `config.toml` or the database (ADR-0010).
+pub trait SecretStore: Send + Sync + 'static {
+    fn get(&self, key: &str) -> Result<Option<Secret>>;
+    fn set(&self, key: &str, secret: &Secret) -> Result<()>;
+}
+
+/// The classifier role for an application that has no model yet (ADR-0007).
+pub struct NotConfigured;
+
+impl ModelProvider for NotConfigured {
+    fn name(&self) -> &'static str {
+        "none"
+    }
+
+    fn classify(&self, _merchant: &str) -> BoxFuture<'_, Result<Suggestion>> {
+        Box::pin(async { Err(Error::ModelNotConfigured) })
+    }
+}

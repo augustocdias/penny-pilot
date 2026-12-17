@@ -1,0 +1,10 @@
+[package]
+name = "penny-pilot-persistence"
+description = "SQLite repositories and connection settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
