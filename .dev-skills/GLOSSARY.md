@@ -57,12 +57,20 @@ One of the small editable starter categories shipped with the app.
 _Avoid_: Default category, preset.
 
 **Merchant**:
-The canonical identity of the counterparty a transaction is made with (e.g. Starbucks, Amazon), normalized from the raw payee/description string. Auto-categorization keys its learned rules on this canonical merchant; the extraction/normalization mechanism is its own open decision.
+The canonical identity of the counterparty a transaction is made with (e.g. Starbucks, Amazon). A stored entity — an id plus a canonical name — resolved from the transaction's source fields by merchant patterns, and when none match, by the model (optionally researching the web). Merchant rules key on the merchant id.
 _Avoid_: Payee, vendor.
 
+**Merchant pattern**:
+A regex that matches a transaction's source fields and resolves them to a merchant (by id), taught by a human or the model. Stored in a separate patterns table; several patterns may resolve to the same merchant.
+_Avoid_: Alias, mapping.
+
 **Merchant rule**:
-A learned mapping from a canonical merchant to a category, created or updated each time the user confirms or corrects a categorization. Stored in a user-editable table; the deterministic first step of auto-categorization, applied before the model's suggestion.
-_Avoid_: Pattern, heuristic.
+A learned mapping from a merchant (by id) to a category, created or updated each time the user confirms or corrects a categorization. Stored in a user-editable table; the deterministic first step of auto-categorization, applied before the model's suggestion.
+_Avoid_: Heuristic.
+
+**Source fields**:
+The un-normalized fields a transaction's source provides (name/payee, description, memo, reference), which vary by source — a credit card gives less than a bank statement. Stored as structured named fields, preserved verbatim; merchant extraction consumes everything available.
+_Avoid_: Raw description, statement text.
 
 **Confidence threshold**:
 The user-configurable gate (default 0.7) that a model's self-reported confidence must meet for auto-categorization to be applied automatically; below it the transaction stays uncategorized. Applies only to the model suggestion, never to deterministic merchant rules.
