@@ -111,3 +111,23 @@ _Avoid_: Backup file, dump, export.
 **Backup backend**:
 A destination that receives every snapshot. In v1 this is a local directory; cloud services (S3, Google Drive, iCloud) are designed for and added later.
 _Avoid_: Backup target, sink, storage.
+
+**User**:
+A person with an identity, signed in via Google or Apple. A user belongs to one household or is isolated (no household). Distinct from _Account_, which holds money.
+_Avoid_: Account, login, profile, member.
+
+**Auth mode**:
+The server's authentication configuration: `none` (open, no identity), `single` (one user), or `multi` (households). Clients read the current mode from the discovery endpoint.
+_Avoid_: Auth level, access mode, security setting.
+
+**Household**:
+A shared budget space — one user creates it and others join by invite; its accounts, transactions, categories and budgets live in their own SQLite file. A user without a household is **isolated**, with their own SQLite file.
+_Avoid_: Group, family, workspace, team.
+
+**Session token**:
+The signed, stateless JWT the server issues after Google/Apple sign-in; clients present it as a Bearer token on API and MCP requests. No server-side session store.
+_Avoid_: Cookie, session id, API key.
+
+**Audit log**:
+The immutable record of who did what and when, per entity — who created or changed each account, transaction and so on. Separate from access control, which is by household scope.
+_Avoid_: Changelog, history, revision.
