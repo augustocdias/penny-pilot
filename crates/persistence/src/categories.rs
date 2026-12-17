@@ -38,18 +38,23 @@ impl Categories {
                 values! {
                     name: name,
                     parent_id: parent_id,
+                    created_at: db::raw!("CURRENT_TIMESTAMP"),
+                    updated_at: db::raw!("CURRENT_TIMESTAMP")
                 },
                 "id",
             )
             .await
     }
 
+    /// Renames or re-parents a live row. A soft-deleted row is left alone.
     pub async fn update(&self, id: i64, name: &str, parent_id: Option<i64>) -> laravel::Result<()> {
         db::table("category")
             .filter(col("id").eq(id))
+            .filter(col("deleted_at").is_null())
             .update(values! {
                 name: name,
                 parent_id: parent_id,
+                updated_at: db::raw!("CURRENT_TIMESTAMP")
             })
             .await?;
 
@@ -60,7 +65,8 @@ impl Categories {
     /// resolving (spec #25).
     pub async fn soft_delete(&self, id: i64) -> laravel::Result<()> {
         db::query!(
-            "UPDATE category SET deleted_at = CURRENT_TIMESTAMP WHERE id = {id} AND deleted_at IS NULL"
+            "UPDATE category SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP \
+             WHERE id = {id} AND deleted_at IS NULL"
         )
         .statement()
         .await?;

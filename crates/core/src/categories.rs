@@ -35,12 +35,21 @@ impl Category {
     }
 }
 
-/// Trims a requested name and refuses a blank one.
+/// The longest name the `category` column stores (chars, not bytes).
+pub const MAX_NAME_CHARS: usize = 255;
+
+/// Trims a requested name and refuses a blank or over-long one.
 pub fn name(requested: &str) -> Result<String> {
     let name = requested.trim();
 
     if name.is_empty() {
         return Err(Error::Invalid("A category needs a name.".to_owned()));
+    }
+
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(Error::Invalid(format!(
+            "A category name may be at most {MAX_NAME_CHARS} characters."
+        )));
     }
 
     Ok(name.to_owned())
@@ -123,6 +132,14 @@ mod tests {
     fn a_name_is_trimmed_and_a_blank_name_is_refused() {
         assert_eq!(name("  Groceries ").expect("a name"), "Groceries");
         assert!(name("   ").is_err());
+    }
+
+    #[test]
+    fn a_name_is_capped_at_the_255_characters_the_column_holds() {
+        // Two-byte characters, so a byte cap would refuse the longest legal name.
+        let longest = "é".repeat(MAX_NAME_CHARS);
+        assert!(name(&longest).is_ok());
+        assert!(name(&format!("{longest}e")).is_err());
     }
 
     #[test]

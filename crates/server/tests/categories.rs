@@ -196,8 +196,67 @@ async fn a_category_with_children_cannot_be_deleted(app: Application) {
 }
 
 #[laravel::test(app = boot)]
+async fn a_category_is_shown_by_id_and_an_unknown_one_is_not_found(app: Application) {
+    let food = id_named(&app, "Food").await;
+
+    app.get(format!("/api/categories/{food}"))
+        .await
+        .assert_ok()
+        .assert_json(json!({ "id": food, "name": "Food", "parent_id": null }));
+
+    app.get("/api/categories/999999").await.assert_not_found();
+}
+
+#[laravel::test(app = boot)]
 async fn deleting_an_unknown_category_is_not_found(app: Application) {
     app.delete("/api/categories/999999")
         .await
         .assert_not_found();
+}
+
+#[laravel::test(app = boot)]
+async fn a_soft_deleted_category_cannot_be_changed(app: Application) {
+    let pets = app
+        .post("/api/categories")
+        .json(json!({ "name": "Pets" }))
+        .await
+        .json()["id"]
+        .as_i64()
+        .expect("the created id");
+    app.delete(format!("/api/categories/{pets}"))
+        .await
+        .assert_no_content();
+
+    app.patch(format!("/api/categories/{pets}"))
+        .json(json!({ "name": "Birds" }))
+        .await
+        .assert_not_found();
+    app.get(format!("/api/categories/{pets}"))
+        .await
+        .assert_not_found();
+
+    // The row keeps its name: a refused update must not revive or rewrite it.
+    app.assert_database_has("category", json!({ "id": pets, "name": "Pets" }))
+        .await;
+}
+
+#[laravel::test(app = boot)]
+async fn every_category_row_carries_its_write_timestamps(app: Application) {
+    let pets = app
+        .post("/api/categories")
+        .json(json!({ "name": "Pets" }))
+        .await
+        .json()["id"]
+        .as_i64()
+        .expect("the created id");
+    app.patch(format!("/api/categories/{pets}"))
+        .json(json!({ "name": "Pets & animals" }))
+        .await
+        .assert_ok();
+
+    // The seed rows and the created row both carry the write timestamps.
+    app.assert_database_missing("category", json!({ "created_at": null }))
+        .await;
+    app.assert_database_missing("category", json!({ "updated_at": null }))
+        .await;
 }

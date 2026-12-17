@@ -15,9 +15,12 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         .await?;
 
     for name in penny_pilot_core::categories::SEED {
-        db::query!("INSERT INTO category (name) VALUES ({name})")
-            .statement()
-            .await?;
+        db::query!(
+            "INSERT INTO category (name, created_at, updated_at) \
+             VALUES ({name}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        )
+        .statement()
+        .await?;
     }
 
     Ok(())
