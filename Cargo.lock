@@ -2842,12 +2842,17 @@ dependencies = [
 name = "penny-pilot-core"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "thiserror",
 ]
 
 [[package]]
 name = "penny-pilot-persistence"
 version = "0.1.0"
+dependencies = [
+ "laravel-rust",
+ "penny-pilot-core",
+]
 
 [[package]]
 name = "penny-pilot-server"
@@ -2861,6 +2866,7 @@ dependencies = [
  "penny-pilot-core",
  "penny-pilot-persistence",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tracing",

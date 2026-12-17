@@ -3,4 +3,11 @@
 
 use laravel::prelude::*;
 
-pub fn api(_route: &mut Router) {}
+use crate::categories;
+
+pub fn api(route: &mut Router) {
+    route.get("/categories", categories::index);
+    route.post("/categories", categories::store);
+    route.patch("/categories/{id}", categories::update);
+    route.delete("/categories/{id}", categories::destroy);
+}

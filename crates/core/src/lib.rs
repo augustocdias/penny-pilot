@@ -2,6 +2,7 @@
 //!
 //! `core` performs no I/O and depends on no other crate in the workspace (ADR-0013).
 
+pub mod categories;
 pub mod ports;
 pub mod secret;
 

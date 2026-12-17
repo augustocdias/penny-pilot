@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+pub mod categories;
+
 /// The pragmas every connection opens with: WAL so reads continue during a write, a 5 s
 /// busy timeout, and `synchronous=FULL` so a crash loses no committed transaction.
 pub const PRAGMAS: &str = "journal_mode=wal&busy_timeout=5000&synchronous=full";

@@ -2,6 +2,7 @@
 //! subcommands share the bootstrap (ADR-0013).
 
 pub mod bootstrap;
+pub mod categories;
 pub mod routes;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
