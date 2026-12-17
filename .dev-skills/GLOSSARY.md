@@ -72,6 +72,10 @@ _Avoid_: Heuristic.
 The un-normalized fields a transaction's source provides (name/payee, description, memo, reference), which vary by source — a credit card gives less than a bank statement. Stored as structured named fields, preserved verbatim; merchant extraction consumes everything available.
 _Avoid_: Raw description, statement text.
 
+**Source transaction id**:
+A transaction identifier supplied by the source (a bank, credit card) and stored in the source fields. When present, it is the deduplication key for agent-initiated writes, matching directly regardless of the natural-key window.
+_Avoid_: External id, provider reference.
+
 **Confidence threshold**:
 The user-configurable gate (default 0.7) that a model's self-reported confidence must meet for auto-categorization to be applied automatically; below it the transaction stays uncategorized. Applies only to the model suggestion, never to deterministic merchant rules.
 _Avoid_: Cutoff, minimum confidence, certainty level.
@@ -97,8 +101,16 @@ A raised notice when a spend condition is met — over-budget, approaching budge
 _Avoid_: Notification, warning.
 
 **Webhook**:
-A user-configured HTTP endpoint the app POSTs an alert to when it fires: a single URL, a JSON body per event (event type, alert id, category, currency, amount, timestamp), an optional shared-secret header, and retries with backoff.
+A per-user configured HTTP endpoint the app POSTs an alert to when it fires: a single URL, a JSON body per event (event type, alert id, category, currency, amount, timestamp), and retries with backoff. Each household configures its own webhook; there is no shared-secret header in v1.
 _Avoid_: Push notification, callback.
+
+**Trust level**:
+A per-tool classification on the MCP surface that decides whether an external agent's action runs silently, needs a human, or is refused: `autonomous`, `confirm`, or `never`. Set once per operation at design time, not per request.
+_Avoid_: Permission, safety level, authorization mode.
+
+**Pending approval**:
+A stored request for a human to approve a `confirm`-level agent operation, carrying the operation, its parameters, an id, and a 24-hour expiry, surfaced in a review queue. The agent retries with the id once the human approves.
+_Avoid_: Confirmation dialog, approval token, pending action.
 
 **Unusual large spend**:
 An expense that exceeds a multiple (3×) of its category's trailing 3-month average. Until enough history exists, a configured absolute threshold is used instead.
