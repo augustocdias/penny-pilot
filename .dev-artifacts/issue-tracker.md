@@ -16,14 +16,24 @@ Issues and specs for this repo live as GitHub issues in **`augustocdias/penny-pi
 - **Comment**: `gh issue comment <n> --body "..."`.
 - **Label**: `gh issue edit <n> --add-label "..."` / `--remove-label "..."`.
 - **Close**: `gh issue comment <n> --body "..."` then `gh issue close <n>`.
-- **Sub-issue**: `gh issue create --parent <parent> ...` (`gh` 2.94+), else `Part of #<parent>` in the child body.
-- **Blocking**: `gh issue edit <child> --add-blocked-by <blocker>` (`gh` 2.94+), else `Blocked by: #<n>` in the child body. Open-blocker count: `gh api repos/augustocdias/penny-pilot/issues/<n> --jq .issue_dependencies_summary.blocked_by`.
+- **Close** pitfall: on an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
+- **Sub-issue**: `gh issue create --parent <parent> ...`, or `gh issue edit <parent> --add-sub-issue <child>` afterwards (`gh` 2.94+; installed: 2.107.0).
+- **Blocking**: `gh issue create --blocked-by <n>,<n> ...` or `gh issue edit <child> --add-blocked-by <blocker>`.
+- **Count open blockers**: `gh api repos/augustocdias/penny-pilot/issues/<n> --jq .issue_dependencies_summary.blocked_by`. `gh issue view <n> --json blockedBy` also lists closed blockers; filter with `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
 
 Target the repo explicitly with `--repo augustocdias/penny-pilot`; never the skills source repository.
 
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.**
+
+## When a skill says "publish to the issue tracker"
+
+Create a GitHub issue.
+
+## When a skill says "fetch the relevant ticket"
+
+Read it as in **Read an issue** above.
 
 ## Wayfinding operations
 
@@ -38,3 +48,4 @@ The **map** is a single issue labelled `wayfinder:map`, holding Notes / Decision
 Tracked on the Hermes kanban board: **yes**. Cards on the board point at this repo's tickets; Hermes roles launch agents from them.
 
 - Repository checkout: `/home/hermes/dev/.hermes-workspaces/coordinator/penny-pilot` (local clone; a Coder workspace at `/home/hermes/dev/penny-pilot` is planned once the Coder client/server version mismatch is resolved).
+- Owner checkout: `/home/augusto/dev/penny-pilot`.

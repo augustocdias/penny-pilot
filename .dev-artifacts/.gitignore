@@ -1,0 +1,13 @@
+# setup-dev-skills: only re-included paths are versioned.
+/*
+!/.gitignore
+!/README.md
+!/issue-tracker.md
+!/triage-labels.md
+!/domain.md
+!/CODING_STANDARDS.md
+!/GLOSSARY.md
+!/GLOSSARY-MAP.md
+!/domains/
+!/adr/
+!/skills/
