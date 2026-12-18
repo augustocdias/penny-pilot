@@ -47,5 +47,5 @@ The **map** is a single issue labelled `wayfinder:map`, holding Notes / Decision
 
 Tracked on the Hermes kanban board: **yes**. Cards on the board point at this repo's tickets; Hermes roles launch agents from them.
 
-- Repository checkout: `/home/hermes/dev/.hermes-workspaces/coordinator/penny-pilot` (local clone; a Coder workspace at `/home/hermes/dev/penny-pilot` is planned once the Coder client/server version mismatch is resolved).
+- Repository checkout: `/home/hermes/dev/penny-pilot` (local clone). Builds and tests run through Takt: `takt run --name "penny-pilot: <what>" -- nix develop --command <command>`.
 - Owner checkout: `/home/augusto/dev/penny-pilot`.
