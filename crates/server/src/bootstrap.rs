@@ -30,16 +30,6 @@ pub const BASE_PATH_ENV: &str = "PENNY_PILOT_BASE_PATH";
 /// The documented ceiling for queue workers (spec NFRs).
 const MAX_QUEUE_CONCURRENCY: u8 = 4;
 
-/// The transaction source fields, named by their JSON path, that the global input normalizers
-/// leave alone so they reach SQLite exactly as the source sent them (spec #25).
-const SOURCE_FIELDS: [&str; 5] = [
-    "source.source_transaction_id",
-    "source.name",
-    "source.description",
-    "source.memo",
-    "source.reference",
-];
-
 /// The app/behavior configuration, read once at startup. A change needs a restart
 /// (ADR-0010).
 #[derive(Debug, Clone, Deserialize)]
@@ -406,8 +396,10 @@ pub fn configure_with(
         .with_middleware(|middleware, _| {
             // Source fields are stored exactly as the source sent them (spec #25), so the
             // global input normalizers leave them alone; every other field keeps trimming.
-            middleware.replace(TrimStrings::except(SOURCE_FIELDS));
-            middleware.replace(ConvertEmptyStringsToNull::except(SOURCE_FIELDS));
+            let source_fields = penny_pilot_core::transactions::SOURCE_FIELDS
+                .map(|field| format!("source.{field}"));
+            middleware.replace(TrimStrings::except(source_fields.clone()));
+            middleware.replace(ConvertEmptyStringsToNull::except(source_fields));
 
             // Every route under the `api` group enters the auth seam, which no-ops in mode
             // `none` (ADR-0009).

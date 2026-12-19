@@ -44,8 +44,8 @@ impl TransactionType {
         }
     }
 
-    /// The sign the type gives an amount: income adds, expense subtracts. A transfer leg
-    /// takes its sign from its side (source debits, destination credits), not from the type.
+    /// The sign the type gives an amount. A transfer leg takes its sign from its side, not
+    /// from the type.
     pub fn sign(self) -> Option<i8> {
         match self {
             Self::Income => Some(1),
@@ -81,6 +81,16 @@ pub struct SourceFields {
     pub reference: Option<String>,
 }
 
+/// The field names of [`SourceFields`], so the transport can name the same paths when it keeps
+/// them out of input normalization.
+pub const SOURCE_FIELDS: [&str; 5] = [
+    "source_transaction_id",
+    "name",
+    "description",
+    "memo",
+    "reference",
+];
+
 /// One allocation line of a split: the category it names and its share of the amount.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SplitLine {
@@ -115,12 +125,7 @@ impl NewTransaction {
             ));
         }
 
-        if self.amount_minor <= 0 {
-            return Err(Violation::new(
-                "amount_minor",
-                "A transaction amount is positive minor units; the type gives its sign.",
-            ));
-        }
+        validate_amount(self.amount_minor)?;
 
         if !self.splits.is_empty() {
             if self.category_id.is_some() {
@@ -130,29 +135,7 @@ impl NewTransaction {
                 ));
             }
 
-            let mut total = 0i64;
-            for split in &self.splits {
-                if split.amount_minor <= 0 {
-                    return Err(Violation::new(
-                        "splits",
-                        "Every split amount is positive minor units.",
-                    ));
-                }
-
-                total = total.checked_add(split.amount_minor).ok_or_else(|| {
-                    Violation::new("splits", "The split amounts are too large to add up.")
-                })?;
-            }
-
-            if total != self.amount_minor {
-                return Err(Violation::new(
-                    "splits",
-                    format!(
-                        "The splits add up to {total}, not to the transaction amount {}.",
-                        self.amount_minor
-                    ),
-                ));
-            }
+            validate_splits(self.amount_minor, &self.splits)?;
         }
 
         let note = self
@@ -177,6 +160,52 @@ impl NewTransaction {
             source: self.source,
         }
     }
+}
+
+/// An amount is a positive count of minor units; the type gives the sign (ADR-0002).
+pub fn validate_amount(amount_minor: i64) -> Result<(), Violation> {
+    if amount_minor <= 0 {
+        return Err(Violation::new(
+            "amount_minor",
+            "A transaction amount is positive minor units; the type gives its sign.",
+        ));
+    }
+
+    Ok(())
+}
+
+/// Checks split lines: each holds a positive amount, and together they add up to the
+/// transaction amount (GLOSSARY: split).
+pub fn validate_splits(amount_minor: i64, splits: &[SplitLine]) -> Result<(), Violation> {
+    let mut total = 0i64;
+    for split in splits {
+        if split.amount_minor <= 0 {
+            return Err(Violation::new(
+                "splits",
+                "Every split amount is positive minor units.",
+            ));
+        }
+
+        total = total.checked_add(split.amount_minor).ok_or_else(|| {
+            Violation::new("splits", "The split amounts are too large to add up.")
+        })?;
+    }
+
+    if total != amount_minor {
+        return Err(Violation::new(
+            "splits",
+            format!("The splits add up to {total}, not to the transaction amount {amount_minor}."),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Reads the `YYYY-MM-DD` date the API takes. The calendar lives beside the domain type, so
+/// every caller reads a date the same way.
+pub fn parse_occurred_at(text: &str) -> Result<NaiveDate, Violation> {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .map_err(|_| Violation::new("occurred_at", "A transaction date is `YYYY-MM-DD`."))
 }
 
 /// A stored transaction. Soft-deleted rows are filtered out before they reach the domain.
@@ -355,5 +384,18 @@ mod tests {
 
         assert_eq!(blank.note, None);
         assert_eq!(padded.note.as_deref(), Some("Lunch"));
+    }
+
+    #[test]
+    fn a_date_is_the_api_calendar_day() {
+        assert_eq!(parse_occurred_at("2026-12-19"), Ok(date()));
+        assert_eq!(
+            parse_occurred_at("2026-02-30").unwrap_err().field,
+            "occurred_at"
+        );
+        assert_eq!(
+            parse_occurred_at("19/12/2026").unwrap_err().field,
+            "occurred_at"
+        );
     }
 }

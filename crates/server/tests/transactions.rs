@@ -437,6 +437,65 @@ async fn a_replace_swaps_the_fields_and_the_split_lines(app: Application) {
 }
 
 #[laravel::test(app = boot)]
+async fn a_source_transaction_id_belongs_to_one_transaction(app: Application) {
+    let account = account(&app).await;
+    let other = app
+        .post("/api/accounts")
+        .json(json!({ "name": "Savings", "type": "investment", "currency": "EUR" }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the second account id");
+
+    let id = app
+        .post("/api/transactions")
+        .json(json!({
+            "type": "expense",
+            "amount_minor": 900,
+            "occurred_at": "2026-12-19",
+            "account_id": account,
+            "source": { "source_transaction_id": "SRC-2026-0042" }
+        }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the created id");
+
+    // A second transaction claiming the same id is a request error, not a failed write.
+    app.post("/api/transactions")
+        .json(json!({
+            "type": "expense",
+            "amount_minor": 900,
+            "occurred_at": "2026-12-19",
+            "account_id": other,
+            "source": { "source_transaction_id": "SRC-2026-0042" }
+        }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["source.source_transaction_id"]);
+
+    // Replacing that transaction with its own source id still works.
+    app.put(format!("/api/transactions/{id}"))
+        .json(json!({
+            "type": "expense",
+            "amount_minor": 950,
+            "occurred_at": "2026-12-19",
+            "account_id": account,
+            "source": { "source_transaction_id": "SRC-2026-0042" }
+        }))
+        .await
+        .assert_ok()
+        .assert_json(
+            json!({ "amount_minor": 950, "source": { "source_transaction_id": "SRC-2026-0042" } }),
+        );
+
+    app.assert_database_count("transaction", 1).await;
+    app.assert_database_count("transaction_source", 1).await;
+}
+
+#[laravel::test(app = boot)]
 async fn a_list_holds_each_transaction_with_its_own_children(app: Application) {
     let account = account(&app).await;
     let food = category(&app, "Food").await;

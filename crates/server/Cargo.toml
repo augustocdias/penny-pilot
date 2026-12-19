@@ -17,7 +17,6 @@ penny-pilot-api = { path = "../api" }
 anyhow.workspace = true
 config = "0.15"
 penny-pilot-core = { path = "../core" }
-chrono = "0.4"
 directories = "6"
 laravel-rust = { version = "0.4.0", default-features = false, features = ["database-sqlite"] }
 laravel-currency = "0.1.1"

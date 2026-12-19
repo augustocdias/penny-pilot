@@ -5,13 +5,12 @@
 
 pub mod service;
 
-use chrono::NaiveDate;
 use laravel::http::Created;
 use laravel::prelude::*;
 use laravel::validation::InvalidInput;
 use penny_pilot_core::Violation;
 use penny_pilot_core::transactions::{
-    NewTransaction, SourceFields, SplitLine, Transaction, TransactionType,
+    NewTransaction, SourceFields, SplitLine, Transaction, TransactionType, parse_occurred_at,
 };
 
 use crate::error::ApiError;
@@ -52,14 +51,7 @@ impl TransactionInput {
         NewTransaction {
             transaction_type: TransactionType::parse(&self.transaction_type).map_err(invalid)?,
             amount_minor: self.amount_minor,
-            occurred_at: NaiveDate::parse_from_str(&self.occurred_at, "%Y-%m-%d").map_err(
-                |_| {
-                    invalid(Violation::new(
-                        "occurred_at",
-                        "A transaction date is `YYYY-MM-DD`.",
-                    ))
-                },
-            )?,
+            occurred_at: parse_occurred_at(&self.occurred_at).map_err(invalid)?,
             account_id: self.account_id,
             category_id: self.category_id,
             note: self.note,

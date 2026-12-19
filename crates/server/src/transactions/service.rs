@@ -18,11 +18,13 @@ pub async fn find(id: i64) -> Result<Transaction, ApiError> {
 
 pub async fn create(transaction: NewTransaction) -> Result<Transaction, ApiError> {
     check_references(&transaction).await?;
+    check_source(&transaction, None).await?;
 
     Ok(Transactions.create(&transaction).await?)
 }
 
-/// Replaces a transaction and its split lines. A refused replace leaves the stored entry
+/// Replaces a transaction and its split lines; the body carries every field, so an omitted
+/// source is removed with the row it belonged to. A refused replace leaves the stored entry
 /// alone, and an unknown id answers 404.
 pub async fn replace(id: i64, transaction: NewTransaction) -> Result<Transaction, ApiError> {
     if Transactions.find(id).await?.is_none() {
@@ -30,6 +32,7 @@ pub async fn replace(id: i64, transaction: NewTransaction) -> Result<Transaction
     }
 
     check_references(&transaction).await?;
+    check_source(&transaction, Some(id)).await?;
 
     if !Transactions.replace(id, &transaction).await? {
         return Err(ApiError::Missing);
@@ -63,6 +66,30 @@ async fn live_category(field: &'static str, id: i64) -> Result<(), ApiError> {
     }
 
     Ok(())
+}
+
+/// A source transaction id identifies one row (spec #25), so a second transaction claiming it
+/// is a request error. The unique index still backstops a race.
+async fn check_source(transaction: &NewTransaction, except: Option<i64>) -> Result<(), ApiError> {
+    let Some(source_transaction_id) = transaction
+        .source
+        .as_ref()
+        .and_then(|source| source.source_transaction_id.as_deref())
+    else {
+        return Ok(());
+    };
+
+    if !Transactions
+        .source_taken(source_transaction_id, except)
+        .await?
+    {
+        return Ok(());
+    }
+
+    Err(ApiError::Invalid(InvalidInput::new().with(
+        "source.source_transaction_id",
+        format!("Another transaction already has source transaction id `{source_transaction_id}`."),
+    )))
 }
 
 fn missing(field: &'static str, id: i64, entity: &str) -> ApiError {

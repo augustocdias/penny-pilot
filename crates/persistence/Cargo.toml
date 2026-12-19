@@ -9,6 +9,6 @@ repository.workspace = true
 
 [dependencies]
 penny-pilot-core = { path = "../core" }
-chrono = "0.4"
+chrono.workspace = true
 laravel-currency = "0.1.1"
 laravel-rust = { version = "0.4.0", default-features = false, features = ["database-sqlite"] }

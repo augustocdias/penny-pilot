@@ -8,7 +8,8 @@ use chrono::{DateTime, NaiveDate};
 use laravel::db::{self, col, values};
 use penny_pilot_core::Violation;
 use penny_pilot_core::transactions::{
-    NewTransaction, SourceFields, SplitLine, Transaction, TransactionType,
+    NewTransaction, SourceFields, SplitLine, Transaction, TransactionType, validate_amount,
+    validate_splits,
 };
 
 /// The columns every read names, in the order [`stored`] decodes them.
@@ -141,6 +142,24 @@ impl Transactions {
         .await
     }
 
+    /// Whether a stored row already carries this source transaction id, ignoring one
+    /// transaction (the one being replaced). The unique index is the backstop; this check turns
+    /// the common duplicate into a request error instead of a failed write.
+    pub async fn source_taken(
+        &self,
+        source_transaction_id: &str,
+        except: Option<i64>,
+    ) -> laravel::Result<bool> {
+        let mut query = db::table("transaction_source")
+            .filter(col("source_transaction_id").eq(source_transaction_id));
+
+        if let Some(except) = except {
+            query = query.filter(col("transaction_id").ne(except));
+        }
+
+        query.exists().await
+    }
+
     /// Loads the children of `rows` in two queries and attaches them, so a list stays three
     /// queries whatever its length.
     async fn assemble(&self, rows: Vec<Stored>) -> laravel::Result<Vec<Transaction>> {
@@ -254,6 +273,11 @@ fn stored(
         note,
         merchant_id,
     ) = row;
+
+    validate_amount(amount_minor)?;
+    if !splits.is_empty() {
+        validate_splits(amount_minor, &splits)?;
+    }
 
     Ok(Transaction {
         id,

@@ -3744,7 +3744,6 @@ name = "penny-pilot-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "config",
  "directories",
  "laravel-currency",
