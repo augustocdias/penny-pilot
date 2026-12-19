@@ -7,10 +7,10 @@ use laravel::Application;
 use laravel::config::logging::Destination;
 use laravel::db;
 use laravel::testing::prelude::*;
-use penny_pilot_adapters::fake::{FakeModel, FakeSecretStore};
 use penny_pilot_adapters::model::{Models, Provider};
 use penny_pilot_core::ports::SecretStore;
 use penny_pilot_server::bootstrap::{AppConfig, configure_with};
+use penny_pilot_test_support::{FakeModel, FakeSecretStore};
 
 const CONFIG: &str = r#"
 [app]

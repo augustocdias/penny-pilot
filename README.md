@@ -6,7 +6,7 @@ confidence gate, and lets external agents drive it. The spec is issue #25.
 
 ## Layout
 
-Seven crates with a strict dependency direction (ADR-0013). Packages carry the
+Crates with a strict dependency direction (ADR-0013). Packages carry the
 `penny-pilot-` prefix so no crate shadows the sysroot `core`.
 
 | Crate | Depends on | Holds |
@@ -18,9 +18,11 @@ Seven crates with a strict dependency direction (ADR-0013). Packages carry the
 | `penny-pilot-client` | `api` | typed HTTP and SSE client |
 | `penny-pilot-app` | `client` | gpui desktop client |
 | `penny-pilot-server` | `core`, `persistence`, `adapters`, `api` | HTTP, MCP, CLI, bootstrap |
+| `penny-pilot-test-support` | `core` | test doubles for the end-to-end suite |
 
 `api` holds the discovery answer; `client` and `app` are stubs until their tickets, so they
-carry no dependency edge yet.
+carry no dependency edge yet. `test-support` is a `dev-dependencies` entry of `server`, so
+nothing links it into the shipped binary.
 
 ## Run
 

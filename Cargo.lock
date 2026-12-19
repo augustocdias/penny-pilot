@@ -3712,11 +3712,19 @@ dependencies = [
  "penny-pilot-api",
  "penny-pilot-core",
  "penny-pilot-persistence",
+ "penny-pilot-test-support",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tracing",
+]
+
+[[package]]
+name = "penny-pilot-test-support"
+version = "0.1.0"
+dependencies = [
+ "penny-pilot-core",
 ]
 
 [[package]]
