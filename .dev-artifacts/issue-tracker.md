@@ -49,3 +49,4 @@ Tracked on the Hermes kanban board: **yes**. Cards on the board point at this re
 
 - Repository checkout: `/home/hermes/dev/penny-pilot` (local clone). Builds and tests run through Takt: `takt run --name "penny-pilot: <what>" -- nix develop --command <command>`.
 - Owner checkout: `/home/augusto/dev/penny-pilot`.
+- **Card completion closes the ticket.** Before pushing a card's branch, rebase it onto the latest `origin/main` and re-run the checks green on the rebased head. Then push to `main` and close the card's ticket: `gh issue comment <n> --repo augustocdias/penny-pilot --body "<one line: what landed, branch, base..head>"`, then `gh issue close <n> --repo augustocdias/penny-pilot`. The spec issue (#25) stays open.
