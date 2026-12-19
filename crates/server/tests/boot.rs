@@ -33,7 +33,7 @@ max_attempts = 4
 "#;
 
 fn boot() -> Application {
-    boot_with(Models::from_provider(Provider::None))
+    boot_with(Models::default())
 }
 
 fn boot_with(models: Models) -> Application {
@@ -74,6 +74,7 @@ async fn config_toml_values_are_loaded_at_startup(app: Application) {
     assert_eq!(config.app.log_level, "info");
     assert_eq!(config.model.provider, Provider::Openai);
     assert_eq!(config.model.classifier_model.as_deref(), Some("fast"));
+    assert_eq!(config.model.reasoning_model.as_deref(), Some("deep"));
     assert_eq!(config.model.confidence_threshold, 0.55);
     assert_eq!(config.queue.concurrency, 2);
     assert_eq!(config.webhook.max_attempts, 4);
@@ -139,6 +140,41 @@ fn boot_with_fake_model() -> Application {
     boot_with(Models::with_classifier(FakeModel::new("Groceries", 0.9)))
 }
 
+#[laravel::test(app = boot_with_fake_reasoner)]
+async fn the_fake_model_answers_the_reasoning_role(app: Application) -> laravel::Result<()> {
+    let models = app.resolve::<Models>().await;
+
+    assert_eq!(
+        models.reasoning().answer("How much did I spend?").await?,
+        "You spent 10.00 EUR."
+    );
+
+    Ok(())
+}
+
+fn boot_with_fake_reasoner() -> Application {
+    boot_with(Models::with_reasoning(
+        FakeModel::new("Groceries", 0.9).answering("You spent 10.00 EUR."),
+    ))
+}
+
+#[test]
+fn the_configured_models_become_both_roles() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let config_path = dir.path().join("config.toml");
+    let database = dir.path().join("penny-pilot.sqlite");
+    let toml = CONFIG.replace("DATABASE_PATH", &database.display().to_string());
+    std::fs::write(&config_path, toml).expect("the config file");
+    let config = AppConfig::load(Some(&config_path)).expect("the configuration loads");
+    let secrets = FakeSecretStore::with("openai_api_key", "sk-test");
+    let key = secrets.get("openai_api_key").expect("the store answers");
+
+    let models = Models::from_settings(&config.model_settings(), key.as_ref());
+
+    assert_eq!(models.classifier().name(), "openai");
+    assert_eq!(models.reasoning().name(), "openai");
+}
+
 #[test]
 fn a_configured_provider_needs_its_key_in_the_keychain() {
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -151,13 +187,8 @@ fn a_configured_provider_needs_its_key_in_the_keychain() {
     let config = AppConfig::load(Some(&config_path)).expect("the configuration loads");
     let secrets: Arc<dyn SecretStore> = FakeSecretStore::with("openai_api_key", "sk-test");
 
-    let error = configure_with(
-        config,
-        Models::from_provider(Provider::Anthropic),
-        secrets,
-        dir.path(),
-    )
-    .expect_err("the anthropic key is missing");
+    let error = configure_with(config, Models::default(), secrets, dir.path())
+        .expect_err("the anthropic key is missing");
 
     assert!(error.to_string().contains("anthropic_api_key"), "{error}");
 }

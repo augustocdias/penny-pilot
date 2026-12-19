@@ -11,6 +11,7 @@ use penny_pilot_core::{Error, Result, Secret};
 #[derive(Debug, Clone)]
 pub struct FakeModel {
     suggestion: Suggestion,
+    answer: Option<String>,
 }
 
 impl FakeModel {
@@ -20,7 +21,14 @@ impl FakeModel {
                 category: category.into(),
                 confidence,
             },
+            answer: None,
         }
+    }
+
+    /// Also answer the reasoning role with a fixed text.
+    pub fn answering(mut self, answer: impl Into<String>) -> Self {
+        self.answer = Some(answer.into());
+        self
     }
 }
 
@@ -32,6 +40,11 @@ impl ModelProvider for FakeModel {
     fn classify(&self, _merchant: &str) -> BoxFuture<'_, Result<Suggestion>> {
         let suggestion = self.suggestion.clone();
         Box::pin(async move { Ok(suggestion) })
+    }
+
+    fn answer(&self, _question: &str) -> BoxFuture<'_, Result<String>> {
+        let answer = self.answer.clone();
+        Box::pin(async move { answer.ok_or(Error::ModelNotConfigured) })
     }
 }
 

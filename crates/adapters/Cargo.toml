@@ -10,5 +10,12 @@ repository.workspace = true
 [dependencies]
 penny-pilot-core = { path = "../core" }
 keyring = "4.2"
+# No TLS provider of its own: the adapters install aws-lc-rs, as the framework does at boot.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = "0.23"
 serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

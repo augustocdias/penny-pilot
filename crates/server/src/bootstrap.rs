@@ -10,7 +10,8 @@ use directories::ProjectDirs;
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use penny_pilot_adapters::keyring_store::KeyringStore;
-use penny_pilot_adapters::model::{Models, Provider};
+use penny_pilot_adapters::model::{ModelSettings, Models, Provider};
+use penny_pilot_core::Secret;
 use penny_pilot_core::ports::SecretStore;
 use serde::Deserialize;
 
@@ -271,6 +272,16 @@ impl AppConfig {
         Ok(())
     }
 
+    /// The `[model]` section as the adapters read it (ADR-0003, ADR-0006).
+    pub fn model_settings(&self) -> ModelSettings {
+        ModelSettings {
+            provider: self.model.provider,
+            endpoint: self.model.endpoint.clone(),
+            classifier_model: self.model.classifier_model.clone(),
+            reasoning_model: self.model.reasoning_model.clone(),
+        }
+    }
+
     /// The SQLite file to open (ADR-0010 keeps its path here, not in the database).
     pub fn database_path(&self) -> PathBuf {
         self.app.database_path.clone().unwrap_or_else(|| {
@@ -341,9 +352,11 @@ impl AppSection {
 /// Boot from the XDG `config.toml` and the OS keychain.
 pub fn configure() -> anyhow::Result<ApplicationBuilder> {
     let config = AppConfig::load(config_path().as_deref())?;
-    let models = Models::from_provider(config.model.provider);
+    let secrets: Arc<dyn SecretStore> = KeyringStore::new();
+    let key = model_key(&config, secrets.as_ref())?;
+    let models = Models::from_settings(&config.model_settings(), key.as_ref());
 
-    configure_with(config, models, KeyringStore::new(), &base_path())
+    configure_with(config, models, secrets, &base_path())
 }
 
 /// Boot from an explicit configuration, model ports, secret store and base path. The
@@ -398,6 +411,17 @@ pub fn configure_with(
         .with_migrations(crate::migrations()))
 }
 
+/// The key a configured provider needs, read from the OS keychain (ADR-0010).
+fn model_key(config: &AppConfig, secrets: &dyn SecretStore) -> Result<Option<Secret>, ConfigError> {
+    let Some(key) = config.model.provider.secret_key() else {
+        return Ok(None);
+    };
+
+    secrets
+        .get(key)
+        .map_err(|error| ConfigError::Secret(error.to_string()))
+}
+
 /// A configured provider needs its key in the OS keychain before the server starts, so a
 /// missing key is a startup error rather than a runtime surprise (ADR-0010).
 fn require_model_key(config: &AppConfig, secrets: &dyn SecretStore) -> Result<(), ConfigError> {
@@ -405,11 +429,7 @@ fn require_model_key(config: &AppConfig, secrets: &dyn SecretStore) -> Result<()
         return Ok(());
     };
 
-    if secrets
-        .get(key)
-        .map_err(|error| ConfigError::Secret(error.to_string()))?
-        .is_none()
-    {
+    if model_key(config, secrets)?.is_none() {
         return Err(ConfigError::Invalid(format!(
             "`model.provider` is `{}`, but there is no `{key}` in the OS keychain",
             config.model.provider.as_str()

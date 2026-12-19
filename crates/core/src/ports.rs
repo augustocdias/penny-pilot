@@ -16,13 +16,16 @@ pub struct Suggestion {
     pub confidence: f32,
 }
 
-/// The fast classifier role (ADR-0003). Merchant rules run before it and need no model.
+/// One model behind the two roles of ADR-0003: a fast classifier and a capable reasoner.
+/// `Error::ModelNotConfigured` tells the caller to park its work instead of guessing.
 pub trait ModelProvider: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 
-    /// Classify a canonical merchant name. `Error::ModelNotConfigured` tells the caller
-    /// to park the transaction instead of guessing.
+    /// Classify a canonical merchant name.
     fn classify(&self, merchant: &str) -> BoxFuture<'_, Result<Suggestion>>;
+
+    /// Answer a plain-language question about the user's own budget data.
+    fn answer(&self, question: &str) -> BoxFuture<'_, Result<String>>;
 }
 
 /// Secrets live in the OS keychain, never in `config.toml` or the database (ADR-0010).
@@ -40,6 +43,10 @@ impl ModelProvider for NotConfigured {
     }
 
     fn classify(&self, _merchant: &str) -> BoxFuture<'_, Result<Suggestion>> {
+        Box::pin(async { Err(Error::ModelNotConfigured) })
+    }
+
+    fn answer(&self, _question: &str) -> BoxFuture<'_, Result<String>> {
         Box::pin(async { Err(Error::ModelNotConfigured) })
     }
 }

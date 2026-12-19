@@ -6,7 +6,7 @@ use std::sync::Arc;
 use laravel::Application;
 use laravel::testing::prelude::*;
 use penny_pilot_adapters::fake::FakeSecretStore;
-use penny_pilot_adapters::model::{Models, Provider};
+use penny_pilot_adapters::model::Models;
 use penny_pilot_core::ports::SecretStore;
 use penny_pilot_server::bootstrap::{AppConfig, configure_with};
 
@@ -30,7 +30,7 @@ fn boot() -> Application {
     let config = AppConfig::load(Some(&config_path)).expect("the configuration loads");
     let secrets: Arc<dyn SecretStore> = FakeSecretStore::with("unused_api_key", "unused");
 
-    configure_with(config, Models::from_provider(Provider::None), secrets, &dir)
+    configure_with(config, Models::default(), secrets, &dir)
         .expect("the application builds")
         .for_testing(&dir)
         .refresh_database()
