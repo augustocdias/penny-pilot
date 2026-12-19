@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+pub mod accounts;
 pub mod categories;
 
 /// The pragmas every connection opens with: WAL so reads continue during a write, a 5 s

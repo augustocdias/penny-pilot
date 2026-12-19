@@ -10,3 +10,9 @@ repository.workspace = true
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+laravel-currency = "0.1.1"
+
+# `laravel-currency` 0.1.1 pins `laravel-rust` 0.3.0 with only the `database` feature, whose
+# driver-row match has no arms under rustc 1.99 (E0004). Naming the same 0.3.0 here with the
+# SQLite driver unifies the feature so the crate compiles.
+laravel-rust-0-3 = { version = "=0.3.0", package = "laravel-rust", default-features = false, features = ["database-sqlite"] }

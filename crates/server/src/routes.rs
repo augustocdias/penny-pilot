@@ -4,11 +4,18 @@
 use laravel::prelude::*;
 use penny_pilot_api::Discovery;
 
+use crate::accounts;
 use crate::auth;
 use crate::bootstrap::AppConfig;
 use crate::categories;
 
 pub fn api(route: &mut Router) {
+    route.get("/accounts", accounts::index);
+    route.get("/accounts/{id}", accounts::show);
+    route.post("/accounts", accounts::store);
+    route.put("/accounts/{id}", accounts::update);
+    route.delete("/accounts/{id}", accounts::destroy);
+
     route.get("/categories", categories::index);
     route.get("/categories/{id}", categories::show);
     route.post("/categories", categories::store);

@@ -19,6 +19,7 @@ config = "0.15"
 penny-pilot-core = { path = "../core" }
 directories = "6"
 laravel-rust = { version = "0.4.0", default-features = false, features = ["database-sqlite"] }
+laravel-currency = "0.1.1"
 penny-pilot-persistence = { path = "../persistence" }
 serde.workspace = true
 thiserror.workspace = true

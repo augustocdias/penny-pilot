@@ -1,6 +1,7 @@
 //! The Penny Pilot server: one binary whose `serve`, `queue:work` and `schedule:run`
 //! subcommands share the bootstrap (ADR-0013).
 
+pub mod accounts;
 pub mod auth;
 pub mod bootstrap;
 pub mod categories;
