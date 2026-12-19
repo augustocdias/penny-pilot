@@ -4,6 +4,7 @@
 //! The skeleton ships the keychain store, the model seam, and the test doubles the
 //! end-to-end suite injects.
 
+pub mod backup;
 pub mod fake;
 pub mod keyring_store;
 pub mod model;

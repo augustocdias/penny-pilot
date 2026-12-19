@@ -31,13 +31,14 @@ curl -i http://127.0.0.1:8787/health
 curl -i http://127.0.0.1:8787/api/discovery
 ```
 
-One binary, three subcommands:
+One binary, four subcommands:
 
 | Command | Does |
 | --- | --- |
 | `penny-pilot serve` | serves the API; `/health` answers `200` once booted |
 | `penny-pilot queue:work` | drains the database queue |
 | `penny-pilot schedule:run` | runs the scheduled tasks that are due |
+| `penny-pilot backup` | snapshots the database into the backup directory |
 
 `penny-pilot migrate` creates the framework's queue tables (`jobs`, `failed_jobs`, batches).
 In production it asks for confirmation; pass `--force` from a script. `queue.concurrency`
@@ -59,6 +60,50 @@ Keychain, Linux Secret Service) behind `core::ports::SecretStore`, and `Secret`'
 prints a placeholder. The entry names follow the provider: `openai_api_key`,
 `anthropic_api_key`. A configured provider without its key in the keychain stops the server
 at startup.
+
+## Backup and restore
+
+`penny-pilot backup` runs SQLite `VACUUM INTO` once, straight into the backup directory, so
+the snapshot is a consistent whole database even while the server keeps writing (ADR-0005).
+v1 has one backend, the directory `app.backup_dir` (default
+`$XDG_DATA_HOME/penny-pilot/backups`); cloud backends arrive with their own ticket.
+Snapshots are named `penny-pilot-YYYYMMDDTHHMMSSZ.sqlite`, are written under a `.part` name
+and published with a rename, and are not encrypted; the storage you copy them to keeps
+whatever security it already has.
+
+`schedule:run` fires the backup daily at 00:00 UTC. `app.backup_retention_days` (default 30)
+is the age at which pruning removes an old snapshot; a longer retention needs more disk. A
+backup missed while the Mac was asleep does not run later: the scheduler does not make up
+missed minutes, so the next daily run is the one that fires.
+
+### Daily run with launchd
+
+One launchd agent runs `schedule:run` every 60 seconds, and the scheduler starts the tasks
+due in that minute. Install
+[`packaging/launchd/com.pennypilot.schedule.plist`](packaging/launchd/com.pennypilot.schedule.plist)
+as `~/Library/LaunchAgents/com.pennypilot.schedule.plist`, set the binary path and the
+environment there, then load it:
+
+```shell
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pennypilot.schedule.plist
+launchctl print gui/$(id -u)/com.pennypilot.schedule
+```
+
+The agent appends its output to `~/Library/Logs/penny-pilot-schedule.log`, so a backup that
+fails shows up there. `nix build` on NixOS ships a systemd timer that runs the same command
+every minute.
+
+### Restore
+
+1. Stop the server and the agent:
+   `launchctl bootout gui/$(id -u)/com.pennypilot.schedule`, then stop `penny-pilot serve`.
+2. Move the database aside, with its write-ahead log:
+   `mv "$DB" "$DB.broken"; rm -f "$DB-wal" "$DB-shm"`.
+3. Copy a snapshot into place: `cp "$BACKUP_DIR/penny-pilot-20261219T000000Z.sqlite" "$DB"`,
+   taking the newest `penny-pilot-<stamp>.sqlite` file; a `.part` file is an unfinished run.
+4. Start `penny-pilot serve` and check `curl http://127.0.0.1:8787/health`.
+
+The snapshot is a whole database, so the server opens it as it opened the original file.
 
 ## Checks
 

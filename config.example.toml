@@ -17,6 +17,7 @@ auth_mode = "none"
 # Defaults to `$XDG_DATA_HOME/penny-pilot/penny-pilot.sqlite`.
 # database_path = "/Users/you/Library/Application Support/penny-pilot/penny-pilot.sqlite"
 # backup_dir = "/Users/you/Library/Application Support/penny-pilot/backups"
+# Snapshots older than this many days are pruned; at least 1.
 backup_retention_days = 30
 
 [model]

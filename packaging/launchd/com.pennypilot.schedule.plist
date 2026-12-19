@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Runs `penny-pilot schedule:run` every 60 seconds. The scheduler starts the tasks due in
+  the current minute, so a start that drifts off the minute still fires the daily backup.
+  Install as ~/Library/LaunchAgents/com.pennypilot.schedule.plist, set the binary path, the
+  two variables and the log path below, then:
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pennypilot.schedule.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.pennypilot.schedule</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/penny-pilot</string>
+        <string>schedule:run</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PENNY_PILOT_CONFIG</key>
+        <string>/Users/you/.config/penny-pilot/config.toml</string>
+        <key>PENNY_PILOT_BASE_PATH</key>
+        <string>/Users/you/Library/Application Support/penny-pilot</string>
+    </dict>
+
+    <key>StartInterval</key>
+    <integer>60</integer>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/Users/you/Library/Logs/penny-pilot-schedule.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Users/you/Library/Logs/penny-pilot-schedule.log</string>
+</dict>
+</plist>

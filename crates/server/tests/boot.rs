@@ -214,3 +214,17 @@ fn the_queue_concurrency_ceiling_is_four() {
 
     assert!(error.to_string().contains("between 1 and 4"), "{error}");
 }
+
+#[test]
+fn a_backup_retention_of_zero_is_refused() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[app]\nbackup_retention_days = 0\n").expect("the config file");
+
+    let error = AppConfig::load(Some(&path)).expect_err("zero would prune the new snapshot");
+
+    assert!(
+        error.to_string().contains("backup_retention_days"),
+        "{error}"
+    );
+}

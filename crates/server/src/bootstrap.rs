@@ -1,6 +1,6 @@
-//! Shared bootstrap for `serve`, `queue:work` and `schedule:run`: read `config.toml`,
-//! open SQLite, reach the keychain, and hand the framework its settings (ADR-0010,
-//! ADR-0013).
+//! Shared bootstrap for `serve`, `queue:work`, `schedule:run` and `backup`: read
+//! `config.toml`, open SQLite, reach the keychain, and hand the framework its settings
+//! (ADR-0010, ADR-0013).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -269,6 +269,12 @@ impl AppConfig {
             )));
         }
 
+        if self.app.backup_retention_days == 0 {
+            return Err(ConfigError::Invalid(
+                "`app.backup_retention_days` must be at least 1, not 0".to_owned(),
+            ));
+        }
+
         Ok(())
     }
 
@@ -291,7 +297,7 @@ impl AppConfig {
         })
     }
 
-    /// Where snapshots go (ADR-0005). The `backup` command lands with its ticket.
+    /// Where snapshots go (ADR-0005).
     pub fn backup_dir(&self) -> PathBuf {
         self.app.backup_dir.clone().unwrap_or_else(|| {
             project_dirs()
@@ -395,6 +401,14 @@ pub fn configure_with(
         })
         .with_routing(|routing, _| {
             routing.api(routes::api).health(HEALTH_PATH);
+        })
+        .with_commands(|commands, _| {
+            commands.add::<crate::backup::Backup>();
+        })
+        .with_schedule(|schedule, _| {
+            // One launchd agent runs `schedule:run` on the minute (ADR-0005); this task
+            // runs at 00:00 UTC.
+            schedule.command("backup").daily();
         })
         .booted(|_| async {
             // Fail before serving when SQLite is unusable, and make the first connection
