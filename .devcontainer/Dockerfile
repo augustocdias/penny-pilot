@@ -11,6 +11,9 @@ RUN echo "experimental-features = nix-command flakes" >> /etc/nix/nix.conf
 # so `nix develop` works without a root daemon.
 RUN chown -R 1000:1000 /nix
 
+# The checkout is mounted from the host, owned by another uid; let git read it.
+RUN git config --system --add safe.directory '*'
+
 # The nixos/nix base already carries git and CA certs, so enabling flakes is
 # all that is missing.
 
