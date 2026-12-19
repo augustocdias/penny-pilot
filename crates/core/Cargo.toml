@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+chrono = { version = "0.4", features = ["serde"] }
 laravel-currency = "0.1.1"
 
 # `laravel-currency` 0.1.1 pins `laravel-rust` 0.3.0 with only the `database` feature, whose

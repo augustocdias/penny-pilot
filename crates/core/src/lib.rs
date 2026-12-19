@@ -8,6 +8,7 @@ pub mod backup;
 pub mod categories;
 pub mod ports;
 pub mod secret;
+pub mod transactions;
 
 pub use actor::Actor;
 pub use secret::Secret;
@@ -24,6 +25,30 @@ pub enum Error {
     /// The input breaks a domain rule.
     #[error("{0}")]
     Invalid(String),
+}
+
+/// A rule a request breaks, named by the request field it belongs to, so the transport can
+/// answer 422 with that field keyed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct Violation {
+    pub field: &'static str,
+    pub message: String,
+}
+
+impl Violation {
+    pub fn new(field: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            field,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<Violation> for Error {
+    fn from(violation: Violation) -> Self {
+        Self::Invalid(violation.message)
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

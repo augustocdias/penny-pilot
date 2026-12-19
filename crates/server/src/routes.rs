@@ -8,6 +8,7 @@ use crate::accounts;
 use crate::auth;
 use crate::bootstrap::AppConfig;
 use crate::categories;
+use crate::transactions;
 
 pub fn api(route: &mut Router) {
     route.get("/accounts", accounts::index);
@@ -21,6 +22,11 @@ pub fn api(route: &mut Router) {
     route.post("/categories", categories::store);
     route.patch("/categories/{id}", categories::update);
     route.delete("/categories/{id}", categories::destroy);
+
+    route.get("/transactions", transactions::index);
+    route.get("/transactions/{id}", transactions::show);
+    route.post("/transactions", transactions::store);
+    route.put("/transactions/{id}", transactions::update);
 
     // The auth seam guards the whole `api` group; discovery is exempt because a client reads
     // the mode before it holds any credential (ADR-0009).

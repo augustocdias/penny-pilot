@@ -1,0 +1,290 @@
+//! The transaction repository: live rows as `core::transactions::Transaction`, with their
+//! split lines and verbatim source fields (ADR-0013). Writes of a transaction and its children
+//! run in one SQLite transaction, so a failed split never leaves a half-written entry.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, NaiveDate};
+use laravel::db::{self, col, values};
+use penny_pilot_core::Violation;
+use penny_pilot_core::transactions::{
+    NewTransaction, SourceFields, SplitLine, Transaction, TransactionType,
+};
+
+/// The columns every read names, in the order [`stored`] decodes them.
+const COLUMNS: [&str; 8] = [
+    "id",
+    "transaction_type",
+    "amount_minor",
+    "occurred_at",
+    "account_id",
+    "category_id",
+    "note",
+    "merchant_id",
+];
+
+type Stored = (
+    i64,
+    String,
+    i64,
+    i64,
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+);
+type SplitStored = (i64, i64, i64);
+type SourceStored = (
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+pub struct Transactions;
+
+impl Transactions {
+    /// Every live transaction that occurred first, oldest first, with split lines in their
+    /// request order.
+    pub async fn list(&self) -> laravel::Result<Vec<Transaction>> {
+        let rows = db::table("transaction")
+            .select(COLUMNS)
+            .filter(col("deleted_at").is_null())
+            .order_by("occurred_at")
+            .order_by("id")
+            .get::<Stored>()
+            .await?;
+
+        self.assemble(rows).await
+    }
+
+    pub async fn find(&self, id: i64) -> laravel::Result<Option<Transaction>> {
+        let row = db::table("transaction")
+            .select(COLUMNS)
+            .filter(col("id").eq(id))
+            .filter(col("deleted_at").is_null())
+            .first::<Stored>()
+            .await?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+
+        Ok(self.assemble(vec![row]).await?.pop())
+    }
+
+    pub async fn create(&self, transaction: &NewTransaction) -> laravel::Result<Transaction> {
+        let id = db::transaction(async |_| {
+            let id = db::table("transaction")
+                .insert_get_id(
+                    values! {
+                        transaction_type: transaction.transaction_type.as_str(),
+                        amount_minor: transaction.amount_minor,
+                        occurred_at: occurred_at(transaction.occurred_at),
+                        account_id: transaction.account_id,
+                        category_id: transaction.category_id,
+                        note: transaction.note.clone(),
+                        merchant_id: transaction.merchant_id,
+                        created_at: db::raw!("CURRENT_TIMESTAMP"),
+                        updated_at: db::raw!("CURRENT_TIMESTAMP")
+                    },
+                    "id",
+                )
+                .await?;
+
+            insert_children(id, transaction).await?;
+
+            Ok(id)
+        })
+        .await?;
+
+        Ok(transaction.clone().into_transaction(id))
+    }
+
+    /// Replaces the fields of a live row and its children, and reports whether one changed, so
+    /// the caller can answer 404.
+    pub async fn replace(&self, id: i64, transaction: &NewTransaction) -> laravel::Result<bool> {
+        db::transaction(async |_| {
+            let changed = db::table("transaction")
+                .filter(col("id").eq(id))
+                .filter(col("deleted_at").is_null())
+                .update(values! {
+                    transaction_type: transaction.transaction_type.as_str(),
+                    amount_minor: transaction.amount_minor,
+                    occurred_at: occurred_at(transaction.occurred_at),
+                    account_id: transaction.account_id,
+                    category_id: transaction.category_id,
+                    note: transaction.note.clone(),
+                    merchant_id: transaction.merchant_id,
+                    updated_at: db::raw!("CURRENT_TIMESTAMP")
+                })
+                .await?;
+
+            if changed == 0 {
+                return Ok(false);
+            }
+
+            db::table("split")
+                .filter(col("transaction_id").eq(id))
+                .delete()
+                .await?;
+            db::table("transaction_source")
+                .filter(col("transaction_id").eq(id))
+                .delete()
+                .await?;
+            insert_children(id, transaction).await?;
+
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Loads the children of `rows` in two queries and attaches them, so a list stays three
+    /// queries whatever its length.
+    async fn assemble(&self, rows: Vec<Stored>) -> laravel::Result<Vec<Transaction>> {
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let ids: Vec<i64> = rows.iter().map(|row| row.0).collect();
+        let split_rows = db::table("split")
+            .select(["transaction_id", "category_id", "amount_minor"])
+            .filter(col("transaction_id").is_in(ids.clone()))
+            .order_by("id")
+            .get::<SplitStored>()
+            .await?;
+        let source_rows = db::table("transaction_source")
+            .select([
+                "transaction_id",
+                "source_transaction_id",
+                "name",
+                "description",
+                "memo",
+                "reference",
+            ])
+            .filter(col("transaction_id").is_in(ids))
+            .get::<SourceStored>()
+            .await?;
+
+        let mut splits: HashMap<i64, Vec<SplitLine>> = HashMap::new();
+        for (transaction_id, category_id, amount_minor) in split_rows {
+            splits.entry(transaction_id).or_default().push(SplitLine {
+                category_id,
+                amount_minor,
+            });
+        }
+
+        let mut sources: HashMap<i64, SourceFields> = HashMap::new();
+        for (transaction_id, source_transaction_id, name, description, memo, reference) in
+            source_rows
+        {
+            sources.insert(
+                transaction_id,
+                SourceFields {
+                    source_transaction_id,
+                    name,
+                    description,
+                    memo,
+                    reference,
+                },
+            );
+        }
+
+        rows.into_iter()
+            .map(|row| {
+                let id = row.0;
+                stored(
+                    row,
+                    splits.remove(&id).unwrap_or_default(),
+                    sources.remove(&id),
+                )
+            })
+            .collect::<std::result::Result<Vec<_>, Violation>>()
+            .map_err(Into::into)
+    }
+}
+
+async fn insert_children(id: i64, transaction: &NewTransaction) -> laravel::Result<()> {
+    for split in &transaction.splits {
+        db::table("split")
+            .insert(values! {
+                transaction_id: id,
+                category_id: split.category_id,
+                amount_minor: split.amount_minor,
+                created_at: db::raw!("CURRENT_TIMESTAMP"),
+                updated_at: db::raw!("CURRENT_TIMESTAMP")
+            })
+            .await?;
+    }
+
+    if let Some(source) = &transaction.source {
+        db::table("transaction_source")
+            .insert(values! {
+                transaction_id: id,
+                source_transaction_id: source.source_transaction_id.clone(),
+                name: source.name.clone(),
+                description: source.description.clone(),
+                memo: source.memo.clone(),
+                reference: source.reference.clone(),
+                created_at: db::raw!("CURRENT_TIMESTAMP"),
+                updated_at: db::raw!("CURRENT_TIMESTAMP")
+            })
+            .await?;
+    }
+
+    Ok(())
+}
+
+/// A row as a domain transaction. A stored type or timestamp this version cannot read is
+/// refused instead of served, so a hand-edited database cannot answer with an unreadable entry.
+fn stored(
+    row: Stored,
+    splits: Vec<SplitLine>,
+    source: Option<SourceFields>,
+) -> std::result::Result<Transaction, Violation> {
+    let (
+        id,
+        transaction_type,
+        amount_minor,
+        occurred_at,
+        account_id,
+        category_id,
+        note,
+        merchant_id,
+    ) = row;
+
+    Ok(Transaction {
+        id,
+        transaction_type: TransactionType::parse(&transaction_type)?,
+        amount_minor,
+        occurred_at: date(occurred_at)?,
+        account_id,
+        category_id,
+        note,
+        merchant_id,
+        splits,
+        source,
+    })
+}
+
+/// A date is stored as the Unix timestamp of its UTC midnight, so the index compares integers
+/// (spec #25); the API always sees `YYYY-MM-DD`.
+fn occurred_at(date: NaiveDate) -> i64 {
+    date.and_hms_opt(0, 0, 0)
+        .expect("every date has a midnight")
+        .and_utc()
+        .timestamp()
+}
+
+fn date(seconds: i64) -> std::result::Result<NaiveDate, Violation> {
+    DateTime::<chrono::Utc>::from_timestamp(seconds, 0)
+        .map(|at| at.date_naive())
+        .ok_or_else(|| {
+            Violation::new(
+                "occurred_at",
+                format!("`{seconds}` is not a Unix timestamp."),
+            )
+        })
+}

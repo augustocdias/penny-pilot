@@ -5,7 +5,7 @@
 use laravel_currency::{Currency, Money};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::Error;
+pub use crate::Violation;
 
 /// The longest name the API accepts, in characters. SQLite stores the column as TEXT and
 /// enforces no length, so this rule is the only cap.
@@ -13,30 +13,6 @@ pub const MAX_NAME_CHARS: usize = 255;
 
 /// The last day a statement cycle may close or fall due.
 pub const MAX_STATEMENT_DAY: u8 = 31;
-
-/// A rule a requested account breaks, with the request field it belongs to, so the transport
-/// can answer 422 with that field keyed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
-pub struct Violation {
-    pub field: &'static str,
-    pub message: String,
-}
-
-impl Violation {
-    pub fn new(field: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            field,
-            message: message.into(),
-        }
-    }
-}
-
-impl From<Violation> for Error {
-    fn from(violation: Violation) -> Self {
-        Self::Invalid(violation.message)
-    }
-}
 
 /// The kinds of account v1 supports. A credit card is the only one with a statement cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -8,6 +8,7 @@ pub mod bootstrap;
 pub mod categories;
 pub mod error;
 pub mod routes;
+pub mod transactions;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
