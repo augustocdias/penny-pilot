@@ -7,7 +7,7 @@ FROM nixos/nix:latest
 # Flakes + the unified CLI: the penny-pilot flake is fetched and evaluated.
 RUN echo "experimental-features = nix-command flakes" >> /etc/nix/nix.conf
 
-# git + CA certs so `nix develop` can pull the flake's nixpkgs input over HTTPS.
-RUN nix profile install nixpkgs#git nixpkgs#cacert
+# The nixos/nix base already carries git and CA certs, so enabling flakes is
+# all that is missing.
 
 WORKDIR /work
