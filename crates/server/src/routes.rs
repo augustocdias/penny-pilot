@@ -10,6 +10,7 @@ use crate::bootstrap::AppConfig;
 use crate::budgets;
 use crate::categories;
 use crate::merchants;
+use crate::onboarding;
 use crate::transactions;
 
 pub fn api(route: &mut Router) {
@@ -47,6 +48,10 @@ pub fn api(route: &mut Router) {
     route.get("/budgets", budgets::index);
     route.put("/budgets", budgets::store);
     route.delete("/budgets", budgets::destroy);
+
+    route.get("/onboarding", onboarding::show);
+    route.post("/onboarding/provider", onboarding::provider);
+    route.post("/onboarding/backup", onboarding::backup);
 
     // The auth seam guards the whole `api` group; discovery is exempt because a client reads
     // the mode before it holds any credential (ADR-0009).

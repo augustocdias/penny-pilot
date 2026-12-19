@@ -33,6 +33,18 @@ impl Provider {
         }
     }
 
+    /// Reads the code `config.toml` and the API share. `None` when this version does not know
+    /// it, so a caller refuses an unknown provider instead of guessing one.
+    pub fn parse(code: &str) -> Option<Self> {
+        match code {
+            "none" => Some(Self::None),
+            "openai" => Some(Self::Openai),
+            "anthropic" => Some(Self::Anthropic),
+            "ollama" => Some(Self::Ollama),
+            _ => None,
+        }
+    }
+
     /// The keychain entry this provider needs; `None` when it needs no secret.
     pub fn secret_key(self) -> Option<&'static str> {
         match self {

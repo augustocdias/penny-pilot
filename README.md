@@ -63,6 +63,25 @@ prints a placeholder. The entry names follow the provider: `openai_api_key`,
 `anthropic_api_key`. A configured provider without its key in the keychain stops the server
 at startup.
 
+## First run
+
+The guided first run walks four steps in a fixed order: accounts → model provider → backup
+location → optional budgets and scheduled transactions. `GET /api/onboarding` answers the four
+steps with a status each — `done`, `current`, `pending`, or `optional` for the last one — plus
+`complete` once every required step is set.
+
+| Step | Endpoint | What persists |
+| --- | --- | --- |
+| Accounts | `POST /api/accounts` | the account row in SQLite |
+| Provider | `POST /api/onboarding/provider` | provider, endpoint and both model names in `[model]`; the API key in the OS keychain |
+| Backup | `POST /api/onboarding/backup` | `app.backup_dir`, and the directory itself |
+| Optional | — | budgets and scheduled transactions arrive with their own tickets |
+
+The two config steps rewrite `config.toml` through a staged file that is validated as the next
+start reads it, so a refused write leaves the previous file in place. A saved change applies
+after the restart the response reports in `restart_required`. When home-manager owns the file it
+is read-only, and the write is refused with the path: set the same keys there instead.
+
 ## Backup and restore
 
 `penny-pilot backup` runs SQLite `VACUUM INTO` once, straight into the backup directory, so

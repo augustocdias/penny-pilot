@@ -23,6 +23,7 @@ laravel-currency = "0.1.1"
 penny-pilot-persistence = { path = "../persistence" }
 serde.workspace = true
 thiserror.workspace = true
+toml_edit = "0.25"
 tracing.workspace = true
 
 [dev-dependencies]

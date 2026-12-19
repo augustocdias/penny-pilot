@@ -9,6 +9,7 @@ pub mod budgets;
 pub mod categories;
 pub mod error;
 pub mod merchants;
+pub mod onboarding;
 pub mod routes;
 pub mod transactions;
 

@@ -1,0 +1,336 @@
+//! The guided first run (spec #25): accounts → model provider → backup location → optional
+//! budgets and scheduled transactions. Step 1 is the accounts API. Steps 2 and 3 write the
+//! app configuration the next start reads (ADR-0010), so a status always describes the saved
+//! file and `restart_required` says the running process still holds its boot-time values.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use laravel::container::Inject;
+use laravel::prelude::*;
+use laravel::validation::InvalidInput;
+use penny_pilot_adapters::model::Provider;
+use penny_pilot_core::Secret;
+use penny_pilot_core::onboarding;
+use penny_pilot_core::ports::SecretStore;
+use toml_edit::{DocumentMut, Item, Table, value};
+
+use crate::accounts;
+use crate::bootstrap::{self, AppConfig};
+use crate::error::ApiError;
+
+/// What the first run answers: the four steps, whether it is over, and whether the running
+/// process still needs the restart that reads the written configuration.
+#[derive(Debug, serde::Serialize)]
+pub struct FirstRun {
+    pub complete: bool,
+    pub restart_required: bool,
+    pub steps: Vec<onboarding::StepStatus>,
+}
+
+/// The provider step's body (ADR-0003, ADR-0006).
+#[laravel::input]
+pub struct ProviderInput {
+    pub provider: String,
+    pub endpoint: Option<String>,
+    pub classifier_model: String,
+    pub reasoning_model: String,
+    /// The provider's API key, for the OS keychain. An entry already there is reused.
+    pub api_key: Option<String>,
+}
+
+/// The backup step's body (ADR-0005).
+#[laravel::input]
+pub struct BackupInput {
+    pub backup_dir: String,
+}
+
+/// The four steps and where the first run stands with them.
+pub async fn show(config: Inject<AppConfig>) -> laravel::Result<Json<FirstRun>> {
+    Ok(Json(first_run(&config, false).await?))
+}
+
+/// Configures the model provider and stores its key, then reports the next step.
+pub async fn provider(
+    config: Inject<AppConfig>,
+    secrets: Inject<Arc<dyn SecretStore>>,
+    request: Request,
+) -> laravel::Result<Json<FirstRun>> {
+    let setup = request.parse::<ProviderInput>()?.into_setup()?;
+
+    // The key lands in the keychain before the file names the provider, so a failed write
+    // never leaves a configuration the next start refuses to boot (ADR-0010).
+    keep_key(&setup, &secrets)?;
+
+    let path = config_file(&config);
+    edit(&path, |document| {
+        let model = section(document, "model")?;
+        model["provider"] = value(setup.provider.as_str());
+        match setup.endpoint.as_deref() {
+            Some(endpoint) => model["endpoint"] = value(endpoint),
+            None => {
+                let _ = model.remove("endpoint");
+            }
+        }
+        model["classifier_model"] = value(setup.classifier_model.as_str());
+        model["reasoning_model"] = value(setup.reasoning_model.as_str());
+
+        Ok(())
+    })?;
+
+    Ok(Json(first_run(&config, true).await?))
+}
+
+/// Saves the backup location and creates the directory, then reports the next step.
+pub async fn backup(
+    config: Inject<AppConfig>,
+    request: Request,
+) -> laravel::Result<Json<FirstRun>> {
+    let input: BackupInput = request.parse()?;
+    let dir = input.backup_dir.trim();
+    if dir.is_empty() {
+        return Err(invalid("backup_dir", "The backup location cannot be blank.").into());
+    }
+
+    let dir = PathBuf::from(dir);
+    if !dir.is_absolute() {
+        return Err(invalid(
+            "backup_dir",
+            "The backup location must be an absolute path.",
+        )
+        .into());
+    }
+    let text = dir
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("backup_dir", "The backup location must be a UTF-8 path."))?;
+
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| storage_error(format!("creating {}: {error}", dir.display())))?;
+
+    let path = config_file(&config);
+    edit(&path, |document| {
+        section(document, "app")?["backup_dir"] = value(text);
+
+        Ok(())
+    })?;
+
+    Ok(Json(first_run(&config, true).await?))
+}
+
+/// The provider and models the first run asks for, once the body passes the rules.
+struct ProviderSetup {
+    provider: Provider,
+    endpoint: Option<String>,
+    classifier_model: String,
+    reasoning_model: String,
+    api_key: Option<String>,
+}
+
+impl ProviderInput {
+    fn into_setup(self) -> Result<ProviderSetup, ApiError> {
+        let provider = Provider::parse(self.provider.trim()).ok_or_else(|| {
+            invalid(
+                "provider",
+                format!(
+                    "Unknown provider `{}`; use `openai`, `anthropic` or `ollama`.",
+                    self.provider.trim()
+                ),
+            )
+        })?;
+        if provider == Provider::None {
+            return Err(invalid(
+                "provider",
+                "`none` means no model is configured; name the provider to set up.",
+            ));
+        }
+
+        let endpoint = match self.endpoint.as_deref().map(str::trim) {
+            None => None,
+            Some("") => {
+                return Err(invalid(
+                    "endpoint",
+                    "A blank endpoint was left in; omit it to use the provider's own.",
+                ));
+            }
+            Some(endpoint)
+                if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") =>
+            {
+                return Err(invalid(
+                    "endpoint",
+                    "The endpoint must start with `http://` or `https://`.",
+                ));
+            }
+            Some(endpoint) => Some(endpoint.to_owned()),
+        };
+
+        Ok(ProviderSetup {
+            provider,
+            endpoint,
+            classifier_model: model_name("classifier_model", &self.classifier_model)?,
+            reasoning_model: model_name("reasoning_model", &self.reasoning_model)?,
+            api_key: self
+                .api_key
+                .map(|key| key.trim().to_owned())
+                .filter(|key| !key.is_empty()),
+        })
+    }
+}
+
+/// Stores the submitted key in the OS keychain, or accepts one already there, so changing the
+/// model names does not ask for the key again (ADR-0010).
+fn keep_key(setup: &ProviderSetup, secrets: &Arc<dyn SecretStore>) -> laravel::Result<()> {
+    let Some(name) = setup.provider.secret_key() else {
+        return Ok(());
+    };
+
+    if let Some(api_key) = setup.api_key.as_deref() {
+        return secrets
+            .set(name, &Secret::new(api_key))
+            .map_err(|error| storage_error(error.to_string()));
+    }
+
+    match secrets.get(name) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(invalid(
+            "api_key",
+            format!(
+                "`{}` needs its API key; it goes to the OS keychain, never to `config.toml`.",
+                setup.provider.as_str()
+            ),
+        )
+        .into()),
+        Err(error) => Err(storage_error(error.to_string())),
+    }
+}
+
+async fn first_run(config: &AppConfig, restart_required: bool) -> laravel::Result<FirstRun> {
+    let saved = saved_config(config)?;
+    let accounts = !accounts::service::list().await?.is_empty();
+    let provider = provider_configured(&saved);
+    let backup = saved.app.backup_dir.is_some();
+
+    Ok(FirstRun {
+        complete: onboarding::complete(accounts, provider, backup),
+        restart_required,
+        steps: onboarding::progress(accounts, provider, backup),
+    })
+}
+
+/// The configuration the next start reads: the file the wizard writes, not the values this
+/// process booted with (ADR-0010 needs a restart to apply a change).
+fn saved_config(config: &AppConfig) -> laravel::Result<AppConfig> {
+    let path = config_file(config);
+    let loaded = if path.exists() {
+        AppConfig::load(Some(&path))
+    } else {
+        AppConfig::load(None)
+    };
+
+    loaded.map_err(|error| storage_error(error.to_string()))
+}
+
+/// A provider counts as configured when one is named and both roles name a model, because a
+/// role with no model resolves to `NotConfigured` (ADR-0003, ADR-0006).
+fn provider_configured(config: &AppConfig) -> bool {
+    config.model.provider != Provider::None
+        && named(config.model.classifier_model.as_deref())
+        && named(config.model.reasoning_model.as_deref())
+}
+
+fn named(model: Option<&str>) -> bool {
+    model.is_some_and(|model| !model.trim().is_empty())
+}
+
+/// The file the wizard writes: the one this process was booted from, else where `config.toml`
+/// belongs (ADR-0010).
+fn config_file(config: &AppConfig) -> PathBuf {
+    config
+        .file()
+        .map(Path::to_owned)
+        .unwrap_or_else(bootstrap::config_file)
+}
+
+/// Rewrites one section of the configuration and publishes it in a single rename, so a reader
+/// never sees a half-written file. The staged file is validated as the next start would read
+/// it before it replaces the original.
+fn edit(
+    path: &Path,
+    change: impl FnOnce(&mut DocumentMut) -> laravel::Result<()>,
+) -> laravel::Result<()> {
+    let mut document = read_document(path)?;
+    change(&mut document)?;
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| storage_error(format!("creating {}: {error}", parent.display())))?;
+    }
+    // The `config` crate names a format from the file name and refuses an unknown one, so the
+    // staged copy keeps a `.toml` ending until it replaces the original.
+    let staged = path.with_extension("staged.toml");
+    std::fs::write(&staged, document.to_string())
+        .map_err(|error| storage_error(format!("writing {}: {error}", staged.display())))?;
+
+    if let Err(error) = AppConfig::load(Some(&staged)) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(storage_error(error.to_string()));
+    }
+
+    if let Err(error) = std::fs::rename(&staged, path) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(storage_error(format!(
+            "replacing {}: {error}",
+            path.display()
+        )));
+    }
+
+    Ok(())
+}
+
+fn read_document(path: &Path) -> laravel::Result<DocumentMut> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            return Err(storage_error(format!(
+                "reading {}: {error}",
+                path.display()
+            )));
+        }
+    };
+
+    text.parse()
+        .map_err(|error| storage_error(format!("{} is not valid TOML: {error}", path.display())))
+}
+
+/// The named section of the configuration, created when the file has none yet.
+fn section<'a>(document: &'a mut DocumentMut, name: &str) -> laravel::Result<&'a mut Table> {
+    document
+        .as_table_mut()
+        .entry(name)
+        .or_insert(Item::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| storage_error(format!("`[{name}]` in the configuration is not a table")))
+}
+
+fn model_name(field: &'static str, name: &str) -> Result<String, ApiError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(invalid(
+            field,
+            "A role without a model name stays off; name the model this role uses.",
+        ));
+    }
+
+    Ok(name.to_owned())
+}
+
+fn invalid(field: &'static str, message: impl Into<String>) -> ApiError {
+    ApiError::Invalid(InvalidInput::new().with(field, message))
+}
+
+/// A failure to read or write the saved configuration or the keychain, reported to the wizard
+/// that asked for the step.
+fn storage_error(message: impl Into<String>) -> laravel::Error {
+    laravel::abort_with(500, message)
+}

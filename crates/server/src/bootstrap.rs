@@ -45,6 +45,10 @@ pub struct AppConfig {
     pub queue: QueueSection,
     #[serde(default)]
     pub auth: AuthSection,
+    /// The file this configuration was read from, so a writer updates exactly what the next
+    /// start reads. `None` when the defaults were used.
+    #[serde(skip)]
+    path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -230,15 +234,21 @@ impl AppConfig {
                 .unwrap_or_else(|| PathBuf::from("config.toml")),
             source,
         };
-        let config: Self = builder
+        let mut config: Self = builder
             .build()
             .map_err(read)?
             .try_deserialize()
             .map_err(read)?;
+        config.path = path.map(Path::to_owned);
 
         config.validate()?;
 
         Ok(config)
+    }
+
+    /// The file this configuration was read from, or `None` when it is the defaults.
+    pub fn file(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
@@ -464,12 +474,24 @@ fn require_model_key(config: &AppConfig, secrets: &dyn SecretStore) -> Result<()
 /// `$PENNY_PILOT_CONFIG` when set, else `$XDG_CONFIG_HOME/penny-pilot/config.toml`
 /// when that file exists. A missing XDG file means the defaults, not an error.
 pub fn config_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os(CONFIG_ENV) {
-        return Some(PathBuf::from(path));
+    if std::env::var_os(CONFIG_ENV).is_some() {
+        return Some(config_file());
     }
 
-    let path = project_dirs()?.config_dir().join("config.toml");
+    let path = config_file();
     path.exists().then_some(path)
+}
+
+/// Where `config.toml` belongs, whether or not it exists yet: the first run writes this
+/// file when the machine owner has not planted one there (ADR-0010).
+pub fn config_file() -> PathBuf {
+    if let Some(path) = std::env::var_os(CONFIG_ENV) {
+        return PathBuf::from(path);
+    }
+
+    project_dirs()
+        .map(|dirs| dirs.config_dir().join("config.toml"))
+        .unwrap_or_else(|| PathBuf::from("config.toml"))
 }
 
 fn base_path() -> PathBuf {
