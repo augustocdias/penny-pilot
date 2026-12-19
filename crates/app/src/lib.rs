@@ -1,4 +1,11 @@
-//! The gpui desktop client (macOS target), a thin consumer of the HTTP API.
-//!
-//! The shell arrives with its own ticket. The crate exists now so the eight-crate
-//! workspace and its dependency direction are fixed (ADR-0013).
+//! The gpui desktop shell: it connects to the server and navigates the app's screens
+//! (ADR-0004, ADR-0013). Every screen is a stub until its own ticket fills it in.
+
+pub mod config;
+pub mod screens;
+pub mod shell;
+pub mod ui;
+
+pub use config::ConnectionConfig;
+pub use screens::Screen;
+pub use shell::{Connection, Shell};

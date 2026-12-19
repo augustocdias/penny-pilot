@@ -1,6 +1,63 @@
-//! Typed HTTP and SSE client for the Penny Pilot API (reqwest + reqwest-eventsource,
-//! ADR-0013).
-//!
-//! The desktop shell is the only consumer and arrives with its own ticket. The crate
-//! exists now so the dependency direction is fixed: `client` depends on `api`, never on
-//! `server`.
+//! Typed HTTP client for the Penny Pilot API (reqwest, ADR-0013). The desktop shell is its
+//! only consumer, so it depends on `api` and never on `server` (ADR-0004).
+
+use penny_pilot_api::Discovery;
+use reqwest::Url;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("`{0}` is not a server URL")]
+    Url(String),
+    #[error("the request failed: {0}")]
+    Transport(#[from] reqwest::Error),
+    #[error("the server answered {0}")]
+    Status(u16),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// The API a desktop or agent client calls (ADR-0004).
+pub struct Client {
+    http: reqwest::blocking::Client,
+    base: Url,
+    token: Option<String>,
+}
+
+impl Client {
+    /// A client for the server at `server_url`, sending `token` as a bearer on every call
+    /// when it has one (ADR-0009).
+    pub fn new(server_url: &str, token: Option<String>) -> Result<Self> {
+        let mut base = Url::parse(server_url).map_err(|_| Error::Url(server_url.to_owned()))?;
+        // `Url::join` replaces the last segment unless the base path ends in a slash.
+        if !base.path().ends_with('/') {
+            base.set_path(&format!("{}/", base.path()));
+        }
+
+        Ok(Self {
+            http: reqwest::blocking::Client::new(),
+            base,
+            token,
+        })
+    }
+
+    /// What the server expects from a client (ADR-0009). Answering it is what proves the
+    /// connection.
+    pub fn discovery(&self) -> Result<Discovery> {
+        let url = self
+            .base
+            .join("api/discovery")
+            .map_err(|_| Error::Url(self.base.to_string()))?;
+        let mut request = self.http.get(url);
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(token);
+        }
+
+        let response = request.send()?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(Error::Status(status.as_u16()));
+        }
+
+        Ok(response.json()?)
+    }
+}

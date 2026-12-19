@@ -9,3 +9,9 @@ repository.workspace = true
 
 [dependencies]
 penny-pilot-api = { path = "../api" }
+reqwest = { version = "0.13", default-features = false, features = [
+  "blocking",
+  "json",
+  "rustls",
+] }
+thiserror.workspace = true

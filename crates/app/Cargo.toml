@@ -7,5 +7,23 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "penny-pilot-desktop"
+path = "src/main.rs"
+
 [dependencies]
+gpui = "0.3"
+gpui_platform = "0.3"
+penny-pilot-adapters = { path = "../adapters" }
 penny-pilot-client = { path = "../client" }
+penny-pilot-core = { path = "../core" }
+
+[dev-dependencies]
+gpui = { version = "0.3", features = ["test-support"] }
+laravel-rust = { version = "0.4.0", default-features = false, features = [
+  "database-sqlite",
+] }
+penny-pilot-server = { path = "../server" }
+penny-pilot-test-support = { path = "../test-support" }
+tempfile.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros"] }

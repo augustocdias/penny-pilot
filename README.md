@@ -16,13 +16,14 @@ Eight crates with a strict dependency direction (ADR-0013). Packages carry the
 | `penny-pilot-adapters` | `core` | OS keychain, model providers, backups, webhooks |
 | `penny-pilot-api` | none | transport DTOs |
 | `penny-pilot-client` | `api` | typed HTTP and SSE client |
-| `penny-pilot-app` | `client` | gpui desktop client |
+| `penny-pilot-app` | `client`, `adapters`, `core` | gpui desktop client |
 | `penny-pilot-server` | `core`, `persistence`, `adapters`, `api` | HTTP, MCP, CLI, bootstrap |
 | `penny-pilot-test-support` | `core` | test doubles for the end-to-end suite |
 
-`api` holds the discovery answer; `client` and `app` are stubs until their tickets, so they
-carry no dependency edge yet. `test-support` is a `dev-dependencies` entry of `server`, so
-nothing links it into the shipped binary.
+The desktop is a thin consumer of the API (ADR-0004): it takes the keychain store from
+`adapters` and the connection types from `core`, and the window renders the shell in `app`.
+`test-support` is a `dev-dependencies` entry of `server` and `app`, so nothing links it into
+the shipped binary.
 
 ## Run
 
@@ -46,6 +47,18 @@ One binary, four subcommands:
 In production it asks for confirmation; pass `--force` from a script. `queue.concurrency`
 from `config.toml` is passed to the packaged worker; a manual `queue:work` takes
 `--concurrency`.
+
+## Desktop
+
+```shell
+nix develop
+cargo run -p penny-pilot-app --bin penny-pilot-desktop
+```
+
+The desktop reads the server URL from `PENNY_PILOT_SERVER_URL` (default
+`http://127.0.0.1:8787`), sends the keychain entry `api_token` as a bearer token when it
+exists, and asks the server for its auth mode on startup. The sidebar reaches every screen;
+each screen shows what lands there until its ticket builds it.
 
 ## Configuration
 
