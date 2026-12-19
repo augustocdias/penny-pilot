@@ -1,10 +1,21 @@
 {
   description = "Penny Pilot, a self-hosted personal budget app";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # gpui tracks the latest stable Rust, and nixpkgs' rustc trails it by a release.
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+    }:
     let
       systems = [
         "aarch64-darwin"
@@ -12,46 +23,81 @@
         "aarch64-linux"
         "x86_64-linux"
       ];
-      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      forAllSystems =
+        f:
+        nixpkgs.lib.genAttrs systems (
+          system:
+          let
+            pkgs = import nixpkgs {
+              inherit system;
+              overlays = [ (import rust-overlay) ];
+            };
+          in
+          f {
+            inherit pkgs;
+            rust = pkgs.rust-bin.stable.latest.default;
+            # gpui draws through Wayland, X11, EGL and fonts on Linux (its crate docs).
+            desktopInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              pkgs.fontconfig
+              pkgs.freetype
+              pkgs.libglvnd
+              pkgs.libxkbcommon
+              pkgs.vulkan-loader
+              pkgs.wayland
+              pkgs.wayland-protocols
+            ];
+          }
+        );
     in
     {
-      packages = forAllSystems (pkgs: rec {
-        penny-pilot = pkgs.rustPlatform.buildRustPackage {
-          pname = "penny-pilot";
-          version = "0.1.0";
-          src = self;
-          cargoLock.lockFile = ./Cargo.lock;
-          nativeBuildInputs = [
-            pkgs.cmake
-            pkgs.pkg-config
-          ];
-          # The cargo hook links system libraries through pkg-config.
-          buildInputs = [ pkgs.sqlite ];
-          # nixpkgs' cargo hook sets AWS_LC_SYS_USE_SYSTEM=1 and expects a system AWS-LC;
-          # this project builds the bundled one, so override the hook after it runs.
-          preBuild = ''
-            export AWS_LC_SYS_USE_SYSTEM=0
-          '';
-          meta = {
-            description = "Self-hosted personal budget app";
-            mainProgram = "penny-pilot";
+      packages = forAllSystems (
+        { pkgs, rust, desktopInputs }:
+        let
+          rustPlatform = pkgs.makeRustPlatform {
+            cargo = rust;
+            rustc = rust;
           };
-        };
-        default = penny-pilot;
-      });
+        in
+        rec {
+          penny-pilot = rustPlatform.buildRustPackage {
+            pname = "penny-pilot";
+            version = "0.1.0";
+            src = self;
+            cargoLock.lockFile = ./Cargo.lock;
+            # The shell's window test finds nav items through gpui's debug selectors, which a
+            # release-profile build does not record.
+            checkType = "debug";
+            nativeBuildInputs = [
+              pkgs.cmake
+              pkgs.pkg-config
+            ];
+            # The cargo hook links system libraries through pkg-config.
+            buildInputs = [ pkgs.sqlite ] ++ desktopInputs;
+            # nixpkgs' cargo hook sets AWS_LC_SYS_USE_SYSTEM=1 and expects a system AWS-LC;
+            # this project builds the bundled one, so override the hook after it runs.
+            preBuild = ''
+              export AWS_LC_SYS_USE_SYSTEM=0
+            '';
+            meta = {
+              description = "Self-hosted personal budget app";
+              mainProgram = "penny-pilot";
+            };
+          };
+          default = penny-pilot;
+        }
+      );
 
-      devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          packages = [
-            pkgs.cargo
-            pkgs.rustc
-            pkgs.rustfmt
-            pkgs.clippy
-            pkgs.pkg-config
-            pkgs.sqlite
-          ];
-        };
-      });
+      devShells = forAllSystems (
+        { pkgs, rust, desktopInputs }: {
+          default = pkgs.mkShell {
+            packages = [
+              rust
+              pkgs.pkg-config
+              pkgs.sqlite
+            ] ++ desktopInputs;
+          };
+        }
+      );
 
       nixosModules.default =
         { config, lib, pkgs, ... }:
@@ -162,6 +208,6 @@
           };
         };
 
-      formatter = forAllSystems (pkgs: pkgs.nixfmt-rfc-style);
+      formatter = forAllSystems ({ pkgs, ... }: pkgs.nixfmt-rfc-style);
     };
 }
