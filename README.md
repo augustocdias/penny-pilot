@@ -6,7 +6,7 @@ confidence gate, and lets external agents drive it. The spec is issue #25.
 
 ## Layout
 
-Crates with a strict dependency direction (ADR-0013). Packages carry the
+Eight crates with a strict dependency direction (ADR-0013). Packages carry the
 `penny-pilot-` prefix so no crate shadows the sysroot `core`.
 
 | Crate | Depends on | Holds |
