@@ -9,6 +9,7 @@ use crate::auth;
 use crate::bootstrap::AppConfig;
 use crate::budgets;
 use crate::categories;
+use crate::merchants;
 use crate::transactions;
 
 pub fn api(route: &mut Router) {
@@ -23,6 +24,20 @@ pub fn api(route: &mut Router) {
     route.post("/categories", categories::store);
     route.patch("/categories/{id}", categories::update);
     route.delete("/categories/{id}", categories::destroy);
+
+    route.get("/merchants", merchants::index);
+    route.post("/merchants", merchants::store);
+    // Resolving is registered before `{id}` so the literal path wins.
+    route.post("/merchants/resolve", merchants::resolve);
+    route.get("/merchants/{id}", merchants::show);
+    route.get("/merchants/{id}/patterns", merchants::patterns);
+    route.post("/merchants/{id}/patterns", merchants::store_pattern);
+    route.patch(
+        "/merchants/{id}/patterns/{pattern}",
+        merchants::update_pattern,
+    );
+    route.get("/merchants/{id}/rule", merchants::rule);
+    route.put("/merchants/{id}/rule", merchants::save_rule);
 
     route.get("/transactions", transactions::index);
     route.get("/transactions/{id}", transactions::show);

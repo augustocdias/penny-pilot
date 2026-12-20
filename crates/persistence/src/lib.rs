@@ -9,6 +9,7 @@ use std::path::Path;
 pub mod accounts;
 pub mod budgets;
 pub mod categories;
+pub mod merchants;
 pub mod transactions;
 
 /// The pragmas every connection opens with: WAL so reads continue during a write, a 5 s

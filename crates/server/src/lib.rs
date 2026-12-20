@@ -8,6 +8,7 @@ pub mod bootstrap;
 pub mod budgets;
 pub mod categories;
 pub mod error;
+pub mod merchants;
 pub mod routes;
 pub mod transactions;
 
