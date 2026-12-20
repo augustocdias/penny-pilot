@@ -12,6 +12,7 @@ serde.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 laravel-currency = "0.1.1"
+regex.workspace = true
 
 # `laravel-currency` 0.1.1 pins `laravel-rust` 0.3.0 with only the `database` feature, whose
 # driver-row match has no arms under rustc 1.99 (E0004). Naming the same 0.3.0 here with the
