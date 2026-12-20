@@ -107,8 +107,8 @@ pub struct NewTransaction {
     pub account_id: i64,
     pub category_id: Option<i64>,
     pub note: Option<String>,
-    /// The merchant the transaction is with. The merchant table lands with #34, so this id is
-    /// stored before anything can check it.
+    /// The merchant the transaction is with. The transaction service checks that the id names a
+    /// stored merchant before it stores this.
     pub merchant_id: Option<i64>,
     pub splits: Vec<SplitLine>,
     pub source: Option<SourceFields>,
