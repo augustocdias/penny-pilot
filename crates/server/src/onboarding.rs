@@ -258,6 +258,26 @@ fn edit(
     path: &Path,
     change: impl FnOnce(&mut DocumentMut) -> laravel::Result<()>,
 ) -> laravel::Result<()> {
+    // home-manager owns `config.toml` as a read-only symlink into the store. A rename over it
+    // would detach the link and the next switch would undo the step, so the wizard refuses and
+    // names the file the machine owner has to edit instead (README).
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata.permissions().readonly() => {
+            return Err(storage_error(format!(
+                "{} is read-only or a link the machine's configuration owns; set the same keys where it is written",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(storage_error(format!(
+                "reading {}: {error}",
+                path.display()
+            )));
+        }
+    }
+
     let mut document = read_document(path)?;
     change(&mut document)?;
 

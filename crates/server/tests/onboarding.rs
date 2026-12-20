@@ -25,13 +25,36 @@ provider = "none"
 concurrency = 3
 "#;
 
-fn boot() -> Application {
+/// A configuration file the machine owner planted at `path`.
+fn write_config(path: &std::path::Path, dir: &std::path::Path) {
+    let toml = CONFIG.replace(
+        "DATABASE_PATH",
+        &dir.join("penny-pilot.sqlite").display().to_string(),
+    );
+    std::fs::write(path, toml).expect("the config file");
+}
+
+fn boot_with(managed: bool) -> Application {
     // Leaked on purpose: the application and its SQLite file outlive this call.
     let dir = tempfile::tempdir().expect("a temp dir").keep();
-    let database = dir.join("penny-pilot.sqlite");
     let config_path = dir.join("config.toml");
-    let toml = CONFIG.replace("DATABASE_PATH", &database.display().to_string());
-    std::fs::write(&config_path, toml).expect("the config file");
+
+    if managed {
+        // What home-manager's `home.file` leaves behind: a read-only file in the store and a
+        // symlink to it, so the app never owns the file it reads.
+        let store = dir.join("store");
+        std::fs::create_dir_all(&store).expect("the store directory");
+        let source = store.join("config.toml");
+        write_config(&source, &dir);
+        let mut permissions = std::fs::metadata(&source)
+            .expect("the store file")
+            .permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&source, permissions).expect("a read-only store file");
+        std::os::unix::fs::symlink(&source, &config_path).expect("the config symlink");
+    } else {
+        write_config(&config_path, &dir);
+    }
 
     let config = AppConfig::load(Some(&config_path)).expect("the configuration loads");
     let secrets: Arc<dyn SecretStore> = FakeSecretStore::with("unused_api_key", "unused");
@@ -46,6 +69,14 @@ fn boot() -> Application {
     .for_testing(&dir)
     .refresh_database()
     .create()
+}
+
+fn boot() -> Application {
+    boot_with(false)
+}
+
+fn boot_managed() -> Application {
+    boot_with(true)
 }
 
 /// The first run as the API answers it.
@@ -274,4 +305,35 @@ async fn a_backup_location_must_be_an_absolute_path(app: Application) {
             .assert_unprocessable()
             .assert_invalid(&["backup_dir"]);
     }
+}
+
+/// home-manager owns `config.toml` as a read-only symlink into the store. Renaming over it
+/// would detach the link and the next switch would undo the step, so the wizard refuses and
+/// names the file instead of reporting a save that does not last.
+#[laravel::test(app = boot_managed)]
+async fn a_config_owned_by_the_machine_refuses_the_write(app: Application) {
+    let path = config(&app).await;
+    let target = std::fs::read_link(&path).expect("a symlinked config");
+    let before = std::fs::read_to_string(&path).expect("the store file");
+
+    app.post("/api/onboarding/backup")
+        .json(json!({ "backup_dir": path.parent().expect("a temp dir").join("backups").display().to_string() }))
+        .await
+        .assert_status(500);
+
+    assert_eq!(
+        std::fs::read_link(&path).expect("still a symlink"),
+        target,
+        "the link home-manager owns is left in place"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the store file"),
+        before,
+        "the store file is untouched"
+    );
+    assert_eq!(
+        first_run(&app).await["steps"][2]["status"],
+        "pending",
+        "the step stays unfinished"
+    );
 }
