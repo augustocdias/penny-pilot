@@ -1,19 +1,20 @@
 //! Budget use-cases shared by the HTTP handlers and, later, the MCP tools (ADR-0013). Each write
 //! runs in one transaction, so the tree it checks cannot change before it writes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use laravel_currency::Currency;
 use penny_pilot_core::Violation;
 use penny_pilot_core::accounts::Account;
 use penny_pilot_core::budgets::{self, Budget, BudgetView, NewBudget, Period, Spend};
-use penny_pilot_core::transactions::{Transaction, TransactionType};
+use penny_pilot_core::transactions::Transaction;
 use penny_pilot_persistence::accounts::Accounts;
 use penny_pilot_persistence::budgets::Budgets;
 use penny_pilot_persistence::categories::Categories;
 use penny_pilot_persistence::transactions::Transactions;
 
 use crate::error::{ApiError, atomically, refuse};
+use crate::spend::expenses;
 
 /// Writes a monthly target. A category with children takes its total from them, so its own
 /// target would never show and is refused instead of stored.
@@ -118,32 +119,16 @@ pub async fn remove(period: Period, category_id: i64) -> Result<(), ApiError> {
 /// Adds up the expenses the accounts of `currency` recorded, one total per category and month:
 /// a split spends on each category it names, a plain transaction on its own.
 fn spend(transactions: &[Transaction], accounts: &[Account], currency: Currency) -> Vec<Spend> {
-    let accounts: HashSet<i64> = accounts
-        .iter()
-        .filter(|account| account.currency == currency)
-        .map(|account| account.id)
-        .collect();
-
     let mut totals: HashMap<(i64, Period), i64> = HashMap::new();
-    for transaction in transactions {
-        if transaction.transaction_type != TransactionType::Expense {
+    for expense in expenses(transactions, accounts, currency) {
+        let Some(category_id) = expense.category_id else {
             continue;
-        }
+        };
 
-        if !accounts.contains(&transaction.account_id) {
-            continue;
-        }
-
-        let month = Period::of(transaction.occurred_at);
-        if transaction.splits.is_empty() {
-            if let Some(category_id) = transaction.category_id {
-                *totals.entry((category_id, month)).or_default() += transaction.amount_minor;
-            }
-        } else {
-            for split in &transaction.splits {
-                *totals.entry((split.category_id, month)).or_default() += split.amount_minor;
-            }
-        }
+        let total = totals
+            .entry((category_id, Period::of(expense.day)))
+            .or_default();
+        *total = total.saturating_add(expense.amount_minor);
     }
 
     totals
