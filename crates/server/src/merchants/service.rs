@@ -1,8 +1,8 @@
 //! Merchant use-cases shared by the HTTP handlers and, later, the MCP tools (ADR-0013).
 
 use laravel::validation::InvalidInput;
-use penny_pilot_core::merchants::{self, Merchant, Pattern, Resolution, Rule};
 use penny_pilot_core::Violation;
+use penny_pilot_core::merchants::{self, Merchant, Pattern, Resolution, Rule};
 use penny_pilot_persistence::categories::Categories;
 use penny_pilot_persistence::merchants::Merchants;
 
@@ -41,11 +41,7 @@ pub async fn add_pattern(merchant_id: i64, pattern: &str) -> Result<Pattern, Api
 
 /// Rewrites one pattern in place. Transactions keep the merchant they already resolved to, so
 /// only text resolved after this write follows the new regex (ADR-0008).
-pub async fn edit_pattern(
-    merchant_id: i64,
-    id: i64,
-    pattern: &str,
-) -> Result<Pattern, ApiError> {
+pub async fn edit_pattern(merchant_id: i64, id: i64, pattern: &str) -> Result<Pattern, ApiError> {
     live(merchant_id).await?;
     let pattern = merchants::validated_pattern(pattern).map_err(invalid)?;
 
@@ -75,10 +71,9 @@ pub async fn save_rule(merchant_id: i64, category_id: i64) -> Result<Rule, ApiEr
     live(merchant_id).await?;
 
     if Categories.find(category_id).await?.is_none() {
-        return Err(ApiError::Invalid(InvalidInput::new().with(
-            "category_id",
-            format!("No category has id {category_id}."),
-        )));
+        return Err(ApiError::Invalid(
+            InvalidInput::new().with("category_id", format!("No category has id {category_id}.")),
+        ));
     }
 
     Merchants.save_rule(merchant_id, category_id).await?;

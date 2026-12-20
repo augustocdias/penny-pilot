@@ -78,10 +78,7 @@ pub async fn rule(Params(id): Params<i64>) -> laravel::Result<Json<Rule>> {
     Ok(Json(service::rule(id).await?))
 }
 
-pub async fn save_rule(
-    Params(id): Params<i64>,
-    request: Request,
-) -> laravel::Result<Json<Rule>> {
+pub async fn save_rule(Params(id): Params<i64>, request: Request) -> laravel::Result<Json<Rule>> {
     let input: RuleInput = request.parse()?;
 
     Ok(Json(service::save_rule(id, input.category_id).await?))

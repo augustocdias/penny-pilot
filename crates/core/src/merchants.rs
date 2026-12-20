@@ -184,10 +184,7 @@ mod tests {
 
     #[test]
     fn a_name_is_trimmed_and_a_blank_or_over_long_one_is_refused() {
-        assert_eq!(
-            validated_name("  Starbucks ").expect("a name"),
-            "Starbucks"
-        );
+        assert_eq!(validated_name("  Starbucks ").expect("a name"), "Starbucks");
 
         let blank = validated_name("   ").expect_err("a blank name");
         assert_eq!(blank.field, "name");
@@ -218,7 +215,11 @@ mod tests {
         let patterns = [Pattern::new(1, 1, "STARBUCKS #\\d+")];
 
         assert_eq!(
-            resolve(&[starbucks(), amazon()], &patterns, "STARBUCKS #04728 LISBOA"),
+            resolve(
+                &[starbucks(), amazon()],
+                &patterns,
+                "STARBUCKS #04728 LISBOA"
+            ),
             Resolution::Resolved {
                 merchant: starbucks()
             }
@@ -239,10 +240,7 @@ mod tests {
 
     #[test]
     fn several_patterns_of_one_merchant_are_not_ambiguous() {
-        let patterns = [
-            Pattern::new(1, 1, "STARBUCKS"),
-            Pattern::new(2, 1, "SBUX"),
-        ];
+        let patterns = [Pattern::new(1, 1, "STARBUCKS"), Pattern::new(2, 1, "SBUX")];
 
         assert_eq!(
             resolve(&[starbucks()], &patterns, "SBUX STARBUCKS #04728"),
@@ -254,10 +252,7 @@ mod tests {
 
     #[test]
     fn patterns_of_two_merchants_defer_as_ambiguous() {
-        let patterns = [
-            Pattern::new(2, 2, "AMZN"),
-            Pattern::new(1, 1, "AMAZON"),
-        ];
+        let patterns = [Pattern::new(2, 2, "AMZN"), Pattern::new(1, 1, "AMAZON")];
 
         assert_eq!(
             resolve(&[starbucks(), amazon()], &patterns, "AMZN Mktp AMAZON EU"),

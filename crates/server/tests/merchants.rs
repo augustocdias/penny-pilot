@@ -130,7 +130,11 @@ async fn a_regex_pattern_is_learned_for_a_merchant(app: Application) {
         .await;
     patterns.assert_ok();
     assert_eq!(
-        patterns.json().as_array().expect("a list of patterns").len(),
+        patterns
+            .json()
+            .as_array()
+            .expect("a list of patterns")
+            .len(),
         1
     );
     assert_eq!(patterns.json()[0]["merchant_id"], starbucks);

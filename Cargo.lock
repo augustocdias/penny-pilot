@@ -3725,6 +3725,7 @@ dependencies = [
  "chrono",
  "laravel-currency",
  "laravel-rust 0.3.0",
+ "regex",
  "serde",
  "thiserror",
 ]
