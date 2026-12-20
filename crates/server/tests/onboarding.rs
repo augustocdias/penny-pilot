@@ -2,6 +2,7 @@
 //! temporary SQLite file, a saved `config.toml` and the fake model adapter (ADR-0010,
 //! ADR-0014).
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -25,19 +26,55 @@ provider = "none"
 concurrency = 3
 "#;
 
-/// A configuration file the machine owner planted at `path`.
-fn write_config(path: &std::path::Path, dir: &std::path::Path) {
-    let toml = CONFIG.replace(
-        "DATABASE_PATH",
-        &dir.join("penny-pilot.sqlite").display().to_string(),
-    );
-    std::fs::write(path, toml).expect("the config file");
+/// Only the classifier names a model; the reasoning role stays off (ADR-0006).
+const ONE_ROLE: &str = r#"
+[app]
+bind = "127.0.0.1:8787"
+database_path = "DATABASE_PATH"
+
+[model]
+provider = "ollama"
+classifier_model = "llama3.2"
+
+[queue]
+concurrency = 3
+"#;
+
+/// `[app]` written as an inline table, which the loader accepts like a section.
+const INLINE: &str = r#"
+app = { bind = "127.0.0.1:8787", database_path = "DATABASE_PATH" }
+
+[model]
+provider = "none"
+
+[queue]
+concurrency = 3
+"#;
+
+fn boot() -> Application {
+    boot_from(CONFIG, false)
 }
 
-fn boot_with(managed: bool) -> Application {
+fn boot_inline() -> Application {
+    boot_from(INLINE, false)
+}
+
+fn boot_managed() -> Application {
+    boot_from(CONFIG, true)
+}
+
+fn boot_one_role() -> Application {
+    boot_from(ONE_ROLE, false)
+}
+
+fn boot_from(template: &str, managed: bool) -> Application {
     // Leaked on purpose: the application and its SQLite file outlive this call.
     let dir = tempfile::tempdir().expect("a temp dir").keep();
     let config_path = dir.join("config.toml");
+    let toml = template.replace(
+        "DATABASE_PATH",
+        &dir.join("penny-pilot.sqlite").display().to_string(),
+    );
 
     if managed {
         // What home-manager's `home.file` leaves behind: a read-only file in the store and a
@@ -45,7 +82,7 @@ fn boot_with(managed: bool) -> Application {
         let store = dir.join("store");
         std::fs::create_dir_all(&store).expect("the store directory");
         let source = store.join("config.toml");
-        write_config(&source, &dir);
+        std::fs::write(&source, toml).expect("the store file");
         let mut permissions = std::fs::metadata(&source)
             .expect("the store file")
             .permissions();
@@ -53,7 +90,7 @@ fn boot_with(managed: bool) -> Application {
         std::fs::set_permissions(&source, permissions).expect("a read-only store file");
         std::os::unix::fs::symlink(&source, &config_path).expect("the config symlink");
     } else {
-        write_config(&config_path, &dir);
+        std::fs::write(&config_path, toml).expect("the config file");
     }
 
     let config = AppConfig::load(Some(&config_path)).expect("the configuration loads");
@@ -69,14 +106,6 @@ fn boot_with(managed: bool) -> Application {
     .for_testing(&dir)
     .refresh_database()
     .create()
-}
-
-fn boot() -> Application {
-    boot_with(false)
-}
-
-fn boot_managed() -> Application {
-    boot_with(true)
 }
 
 /// The first run as the API answers it.
@@ -237,6 +266,7 @@ async fn a_stored_key_is_reused_when_the_models_change(app: Application) {
     app.post("/api/onboarding/provider")
         .json(json!({
             "provider": "openai",
+            "endpoint": "https://gateway.internal/v1",
             "classifier_model": "fast",
             "reasoning_model": "deep",
             "api_key": "sk-live-test"
@@ -256,6 +286,11 @@ async fn a_stored_key_is_reused_when_the_models_change(app: Application) {
     let saved = AppConfig::load(Some(&config(&app).await)).expect("the configuration loads");
     assert_eq!(saved.model.classifier_model.as_deref(), Some("faster"));
     assert_eq!(saved.model.reasoning_model.as_deref(), Some("deeper"));
+    assert_eq!(
+        saved.model.endpoint.as_deref(),
+        Some("https://gateway.internal/v1"),
+        "a body without an endpoint keeps the saved one instead of moving the key to the vendor"
+    );
 }
 
 #[laravel::test(app = boot)]
@@ -307,9 +342,20 @@ async fn a_backup_location_must_be_an_absolute_path(app: Application) {
     }
 }
 
-/// home-manager owns `config.toml` as a read-only symlink into the store. Renaming over it
-/// would detach the link and the next switch would undo the step, so the wizard refuses and
-/// names the file instead of reporting a save that does not last.
+/// A role without a model stays off (ADR-0006), so one named role is a provider the first run
+/// can finish with; otherwise a boot-valid configuration could never leave the step.
+#[laravel::test(app = boot_one_role)]
+async fn one_named_role_is_enough_for_the_provider_step(app: Application) {
+    let start = first_run(&app).await;
+
+    assert_eq!(
+        steps(&start, "status"),
+        ["current", "done", "pending", "optional"]
+    );
+}
+
+/// home-manager owns `config.toml` as a read-only symlink into the store, so a step write is an
+/// owner action, not a server fault: 409 with the path, and the link stays put.
 #[laravel::test(app = boot_managed)]
 async fn a_config_owned_by_the_machine_refuses_the_write(app: Application) {
     let path = config(&app).await;
@@ -319,7 +365,7 @@ async fn a_config_owned_by_the_machine_refuses_the_write(app: Application) {
     app.post("/api/onboarding/backup")
         .json(json!({ "backup_dir": path.parent().expect("a temp dir").join("backups").display().to_string() }))
         .await
-        .assert_status(500);
+        .assert_status(409);
 
     assert_eq!(
         std::fs::read_link(&path).expect("still a symlink"),
@@ -336,4 +382,61 @@ async fn a_config_owned_by_the_machine_refuses_the_write(app: Application) {
         "pending",
         "the step stays unfinished"
     );
+}
+
+/// A configuration the app boots from may write `[app]` as an inline table; the step still saves.
+#[laravel::test(app = boot_inline)]
+async fn an_inline_section_takes_the_backup_step(app: Application) {
+    let backups = config(&app)
+        .await
+        .parent()
+        .expect("a temp dir")
+        .join("backups");
+
+    app.post("/api/onboarding/backup")
+        .json(json!({ "backup_dir": backups.display().to_string() }))
+        .await
+        .assert_ok();
+
+    let saved = AppConfig::load(Some(&config(&app).await)).expect("the configuration loads");
+    assert_eq!(saved.app.backup_dir.as_deref(), Some(backups.as_path()));
+    assert_eq!(
+        saved.queue.concurrency, 3,
+        "the inline table keeps its own keys"
+    );
+}
+
+/// The process booted from this file, so a step must not rebuild it from one section after the
+/// owner removed it: that would drop bind, database_path and every other setting.
+#[laravel::test(app = boot)]
+async fn a_config_removed_while_running_is_not_rebuilt(app: Application) {
+    let path = config(&app).await;
+    std::fs::remove_file(&path).expect("the config file goes");
+
+    app.post("/api/onboarding/backup")
+        .json(json!({ "backup_dir": path.parent().expect("a temp dir").join("backups").display().to_string() }))
+        .await
+        .assert_status(500);
+
+    assert!(!path.exists(), "the step leaves the missing file missing");
+}
+
+/// A 0600 configuration stays 0600: the staged copy must not widen it to the umask default.
+#[laravel::test(app = boot)]
+async fn a_step_write_keeps_the_file_mode(app: Application) {
+    let path = config(&app).await;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        .expect("a 0600 configuration");
+
+    app.post("/api/onboarding/backup")
+        .json(json!({ "backup_dir": path.parent().expect("a temp dir").join("backups").display().to_string() }))
+        .await
+        .assert_ok();
+
+    let mode = std::fs::metadata(&path)
+        .expect("the config file")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
 }

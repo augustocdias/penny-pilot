@@ -78,9 +78,10 @@ steps with a status each — `done`, `current`, `pending`, or `optional` for the
 | Optional | — | budgets and scheduled transactions arrive with their own tickets |
 
 The two config steps rewrite `config.toml` through a staged file that is validated as the next
-start reads it, so a refused write leaves the previous file in place. A saved change applies
-after the restart the response reports in `restart_required`. When home-manager owns the file it
-is read-only, and the write is refused with the path: set the same keys there instead.
+start reads it, so a refused write leaves the previous file in place. `restart_required` says the
+file holds values this process did not boot with. A symlinked `config.toml` is written through so
+the link survives. When home-manager owns the file it is read-only, and the step answers 409 with
+the path: set the same keys in the module instead.
 
 ## Backup and restore
 

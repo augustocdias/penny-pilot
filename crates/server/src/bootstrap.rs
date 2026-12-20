@@ -49,6 +49,10 @@ pub struct AppConfig {
     /// start reads. `None` when the defaults were used.
     #[serde(skip)]
     path: Option<PathBuf>,
+    /// The file's text at startup, so a write can say whether this process still holds the
+    /// values the file no longer has (ADR-0010 needs a restart to apply a change).
+    #[serde(skip)]
+    booted: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -240,6 +244,7 @@ impl AppConfig {
             .try_deserialize()
             .map_err(read)?;
         config.path = path.map(Path::to_owned);
+        config.booted = path.and_then(|path| std::fs::read_to_string(path).ok());
 
         config.validate()?;
 
@@ -249,6 +254,18 @@ impl AppConfig {
     /// The file this configuration was read from, or `None` when it is the defaults.
     pub fn file(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// Whether the file holds values this process did not boot with, so the running process
+    /// still answers with the old ones until it restarts (ADR-0010). A file that is gone counts
+    /// as a change.
+    pub fn restart_required(&self) -> bool {
+        match (self.path.as_deref(), self.booted.as_deref()) {
+            (Some(path), Some(booted)) => std::fs::read_to_string(path)
+                .map(|saved| saved != booted)
+                .unwrap_or(true),
+            _ => false,
+        }
     }
 
     fn validate(&self) -> Result<(), ConfigError> {

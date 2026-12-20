@@ -4,7 +4,7 @@
 //! file and `restart_required` says the running process still holds its boot-time values.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use laravel::container::Inject;
 use laravel::prelude::*;
@@ -18,6 +18,10 @@ use toml_edit::{DocumentMut, Item, Table, value};
 use crate::accounts;
 use crate::bootstrap::{self, AppConfig};
 use crate::error::ApiError;
+
+/// Serializes the read-modify-write of `config.toml`. Two steps that land together must not
+/// publish each other's bytes.
+static WRITE: Mutex<()> = Mutex::new(());
 
 /// What the first run answers: the four steps, whether it is over, and whether the running
 /// process still needs the restart that reads the written configuration.
@@ -47,7 +51,7 @@ pub struct BackupInput {
 
 /// The four steps and where the first run stands with them.
 pub async fn show(config: Inject<AppConfig>) -> laravel::Result<Json<FirstRun>> {
-    Ok(Json(first_run(&config, false).await?))
+    Ok(Json(first_run(&config).await?))
 }
 
 /// Configures the model provider and stores its key, then reports the next step.
@@ -62,15 +66,13 @@ pub async fn provider(
     // never leaves a configuration the next start refuses to boot (ADR-0010).
     keep_key(&setup, &secrets)?;
 
-    let path = config_file(&config);
-    edit(&path, |document| {
+    edit(&config, |document| {
         let model = section(document, "model")?;
         model["provider"] = value(setup.provider.as_str());
-        match setup.endpoint.as_deref() {
-            Some(endpoint) => model["endpoint"] = value(endpoint),
-            None => {
-                let _ = model.remove("endpoint");
-            }
+        // A re-submit that leaves the endpoint out keeps the saved one, so changing a model name
+        // never moves the key to the provider's own address.
+        if let Some(endpoint) = setup.endpoint.as_deref() {
+            model["endpoint"] = value(endpoint);
         }
         model["classifier_model"] = value(setup.classifier_model.as_str());
         model["reasoning_model"] = value(setup.reasoning_model.as_str());
@@ -78,7 +80,7 @@ pub async fn provider(
         Ok(())
     })?;
 
-    Ok(Json(first_run(&config, true).await?))
+    Ok(Json(first_run(&config).await?))
 }
 
 /// Saves the backup location and creates the directory, then reports the next step.
@@ -108,14 +110,13 @@ pub async fn backup(
     std::fs::create_dir_all(&dir)
         .map_err(|error| storage_error(format!("creating {}: {error}", dir.display())))?;
 
-    let path = config_file(&config);
-    edit(&path, |document| {
+    edit(&config, |document| {
         section(document, "app")?["backup_dir"] = value(text);
 
         Ok(())
     })?;
 
-    Ok(Json(first_run(&config, true).await?))
+    Ok(Json(first_run(&config).await?))
 }
 
 /// The provider and models the first run asks for, once the body passes the rules.
@@ -204,7 +205,7 @@ fn keep_key(setup: &ProviderSetup, secrets: &Arc<dyn SecretStore>) -> laravel::R
     }
 }
 
-async fn first_run(config: &AppConfig, restart_required: bool) -> laravel::Result<FirstRun> {
+async fn first_run(config: &AppConfig) -> laravel::Result<FirstRun> {
     let saved = saved_config(config)?;
     let accounts = !accounts::service::list().await?.is_empty();
     let provider = provider_configured(&saved);
@@ -212,7 +213,7 @@ async fn first_run(config: &AppConfig, restart_required: bool) -> laravel::Resul
 
     Ok(FirstRun {
         complete: onboarding::complete(accounts, provider, backup),
-        restart_required,
+        restart_required: config.restart_required(),
         steps: onboarding::progress(accounts, provider, backup),
     })
 }
@@ -230,12 +231,13 @@ fn saved_config(config: &AppConfig) -> laravel::Result<AppConfig> {
     loaded.map_err(|error| storage_error(error.to_string()))
 }
 
-/// A provider counts as configured when one is named and both roles name a model, because a
-/// role with no model resolves to `NotConfigured` (ADR-0003, ADR-0006).
+/// A provider counts as configured when one is named and at least one role names a model. A role
+/// without a model resolves to `NotConfigured` and stays off (ADR-0003, ADR-0006), so the other
+/// role already works.
 fn provider_configured(config: &AppConfig) -> bool {
     config.model.provider != Provider::None
-        && named(config.model.classifier_model.as_deref())
-        && named(config.model.reasoning_model.as_deref())
+        && (named(config.model.classifier_model.as_deref())
+            || named(config.model.reasoning_model.as_deref()))
 }
 
 fn named(model: Option<&str>) -> bool {
@@ -251,21 +253,31 @@ fn config_file(config: &AppConfig) -> PathBuf {
         .unwrap_or_else(bootstrap::config_file)
 }
 
-/// Rewrites one section of the configuration and publishes it in a single rename, so a reader
-/// never sees a half-written file. The staged file is validated as the next start would read
-/// it before it replaces the original.
+/// Rewrites the configuration and publishes it in a single rename, so a reader never sees a
+/// half-written file. The staged file is validated as the next start would read it before it
+/// replaces the original.
 fn edit(
-    path: &Path,
+    config: &AppConfig,
     change: impl FnOnce(&mut DocumentMut) -> laravel::Result<()>,
 ) -> laravel::Result<()> {
-    // home-manager owns `config.toml` as a read-only symlink into the store. A rename over it
-    // would detach the link and the next switch would undo the step, so the wizard refuses and
-    // names the file the machine owner has to edit instead (README).
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || metadata.permissions().readonly() => {
-            return Err(storage_error(format!(
-                "{} is read-only or a link the machine's configuration owns; set the same keys where it is written",
-                path.display()
+    let _writing = WRITE.lock().unwrap_or_else(|error| error.into_inner());
+
+    let named = config_file(config);
+    if config.file().is_some() && !named.exists() {
+        return Err(storage_error(format!(
+            "{} was removed while the server ran; restore it and restart",
+            named.display()
+        )));
+    }
+
+    // A link the owner keeps elsewhere, such as a dotfiles repo, is written through so the link
+    // survives. A link into a read-only store is refused below instead of being detached.
+    let path = std::fs::canonicalize(&named).unwrap_or_else(|_| named.clone());
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.permissions().readonly() => {
+            return Err(owner_edits(format!(
+                "{} is read-only, so the machine's configuration owns it; set the same keys where it is written",
+                named.display()
             )));
         }
         Ok(_) => {}
@@ -273,12 +285,12 @@ fn edit(
         Err(error) => {
             return Err(storage_error(format!(
                 "reading {}: {error}",
-                path.display()
+                named.display()
             )));
         }
     }
 
-    let mut document = read_document(path)?;
+    let mut document = read_document(&path)?;
     change(&mut document)?;
 
     if let Some(parent) = path.parent() {
@@ -287,16 +299,22 @@ fn edit(
     }
     // The `config` crate names a format from the file name and refuses an unknown one, so the
     // staged copy keeps a `.toml` ending until it replaces the original.
-    let staged = path.with_extension("staged.toml");
+    let staged = path.with_extension(format!("{}.staged.toml", std::process::id()));
+    let mode = std::fs::metadata(&path).ok().map(|file| file.permissions());
     std::fs::write(&staged, document.to_string())
         .map_err(|error| storage_error(format!("writing {}: {error}", staged.display())))?;
+    // Keep the mode the owner set, so a 0600 configuration does not become 0644 on a step write.
+    if let Some(mode) = mode {
+        std::fs::set_permissions(&staged, mode)
+            .map_err(|error| storage_error(format!("writing {}: {error}", staged.display())))?;
+    }
 
     if let Err(error) = AppConfig::load(Some(&staged)) {
         let _ = std::fs::remove_file(&staged);
         return Err(storage_error(error.to_string()));
     }
 
-    if let Err(error) = std::fs::rename(&staged, path) {
+    if let Err(error) = std::fs::rename(&staged, &path) {
         let _ = std::fs::remove_file(&staged);
         return Err(storage_error(format!(
             "replacing {}: {error}",
@@ -323,13 +341,19 @@ fn read_document(path: &Path) -> laravel::Result<DocumentMut> {
         .map_err(|error| storage_error(format!("{} is not valid TOML: {error}", path.display())))
 }
 
-/// The named section of the configuration, created when the file has none yet.
+/// The named section of the configuration, created when the file has none yet. An inline table
+/// is valid TOML the app boots from, so it becomes a section rather than a refusal.
 fn section<'a>(document: &'a mut DocumentMut, name: &str) -> laravel::Result<&'a mut Table> {
-    document
+    let item = document
         .as_table_mut()
         .entry(name)
-        .or_insert(Item::Table(Table::new()))
-        .as_table_mut()
+        .or_insert(Item::Table(Table::new()));
+
+    if let Item::Value(toml_edit::Value::InlineTable(inline)) = item {
+        *item = Item::Table(inline.clone().into_table());
+    }
+
+    item.as_table_mut()
         .ok_or_else(|| storage_error(format!("`[{name}]` in the configuration is not a table")))
 }
 
@@ -353,4 +377,10 @@ fn invalid(field: &'static str, message: impl Into<String>) -> ApiError {
 /// that asked for the step.
 fn storage_error(message: impl Into<String>) -> laravel::Error {
     laravel::abort_with(500, message)
+}
+
+/// A refusal the machine owner settles by editing the file or the configuration that writes it,
+/// which is expected input rather than a server fault (ADR-0013).
+fn owner_edits(message: impl Into<String>) -> laravel::Error {
+    laravel::abort_with(409, message)
 }

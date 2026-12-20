@@ -84,7 +84,9 @@ pub fn progress(accounts: bool, provider: bool, backup: bool) -> Vec<StepStatus>
 
 /// Whether the first run is over: every required step is done.
 pub fn complete(accounts: bool, provider: bool, backup: bool) -> bool {
-    accounts && provider && backup
+    progress(accounts, provider, backup)
+        .iter()
+        .all(|step| matches!(step.status, Status::Done | Status::Optional))
 }
 
 #[cfg(test)]
