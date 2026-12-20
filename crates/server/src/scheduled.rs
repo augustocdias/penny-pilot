@@ -11,7 +11,7 @@ use laravel_currency::Currency;
 use penny_pilot_core::Violation;
 use penny_pilot_core::scheduled::{Cadence, NewRule, Rule, Upcoming, parse_date, parse_weekday};
 
-use crate::error::ApiError;
+use crate::error::{ApiError, read_currency};
 
 /// The request body of a create. It mirrors a rule in the types the framework can decode, and
 /// `core` parses the cadence, the weekday and the date.
@@ -84,6 +84,12 @@ pub async fn store(request: Request) -> laravel::Result<Created<Rule>> {
     Ok(Created(service::create(input.into_new()?).await?))
 }
 
+pub async fn update(Params(id): Params<i64>, request: Request) -> laravel::Result<Json<Rule>> {
+    let input: RuleInput = request.parse()?;
+
+    Ok(Json(service::replace(id, input.into_new()?).await?))
+}
+
 pub async fn destroy(Params(id): Params<i64>) -> laravel::Result<NoContent> {
     service::remove(id).await?;
 
@@ -105,9 +111,4 @@ fn read_date(field: &'static str, date: Option<&str>) -> Result<NaiveDate, ApiEr
     })?;
 
     parse_date(field, date).map_err(ApiError::invalid)
-}
-
-fn read_currency(code: &str) -> Result<Currency, ApiError> {
-    Currency::of(code)
-        .map_err(|error| ApiError::invalid(Violation::new("currency", error.to_string())))
 }

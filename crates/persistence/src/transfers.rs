@@ -334,7 +334,7 @@ fn stored(
 
     Ok(Transfer {
         id,
-        occurred_at: day_from_unix(occurred_at)?,
+        occurred_at: day_from_unix(occurred_at, "occurred_at")?,
         source_account_id,
         dest_account_id,
         source_amount_minor,

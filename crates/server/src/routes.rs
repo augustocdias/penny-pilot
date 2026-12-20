@@ -56,6 +56,7 @@ pub fn api(route: &mut Router) {
     route.get("/scheduled-transactions/upcoming", scheduled::upcoming);
     route.get("/scheduled-transactions/{id}", scheduled::show);
     route.post("/scheduled-transactions", scheduled::store);
+    route.put("/scheduled-transactions/{id}", scheduled::update);
     route.delete("/scheduled-transactions/{id}", scheduled::destroy);
 
     route.get("/budgets", budgets::index);

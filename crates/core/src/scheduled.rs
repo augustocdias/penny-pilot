@@ -111,10 +111,11 @@ impl NewRule {
             ));
         }
 
-        if self.interval < 1 {
+        // Bounded so a stored interval always steps far enough ahead to terminate a projection.
+        if !(1..=MAX_INTERVAL).contains(&self.interval) {
             return Err(Violation::new(
                 "interval",
-                "A rule repeats at least every one period.",
+                format!("A rule repeats every 1 to {MAX_INTERVAL} periods."),
             ));
         }
 
@@ -312,6 +313,16 @@ pub fn upcoming(
         };
 
         while date <= to {
+            // A request for centuries of daily rules would fill memory with a list nobody reads.
+            if occurrences.len() == MAX_OCCURRENCES {
+                return Err(Violation::new(
+                    "to",
+                    format!(
+                        "A range projects more than {MAX_OCCURRENCES} dates; ask for a shorter one."
+                    ),
+                ));
+            }
+
             occurrences.push(Occurrence {
                 rule_id: rule.id,
                 category_id: rule.category_id,
@@ -319,16 +330,6 @@ pub fn upcoming(
                 amount_minor: rule.amount_minor,
                 due_on: date,
             });
-
-            // A request for a decade of daily rules would fill memory with a list nobody reads.
-            if occurrences.len() > MAX_OCCURRENCES {
-                return Err(Violation::new(
-                    "to",
-                    format!(
-                        "A range projects at most {MAX_OCCURRENCES} occurrences; ask for a shorter one."
-                    ),
-                ));
-            }
 
             let Some(next) = rule.following(date)? else {
                 break;
@@ -342,8 +343,13 @@ pub fn upcoming(
     Ok(occurrences)
 }
 
-/// How many dates one request may project, so a wide range cannot answer with an endless list.
-const MAX_OCCURRENCES: usize = 1_000;
+/// The most periods one step of a rule may span, so an interval a clock can step through is the
+/// only one stored.
+const MAX_INTERVAL: i64 = 1_000;
+
+/// How many dates one request may project. A guard against a list that would exhaust memory, not
+/// a product limit: a month of daily rules stays far below it.
+const MAX_OCCURRENCES: usize = 100_000;
 
 impl Rule {
     /// The first occurrence on or after `from`, or none when the rule has ended before it.
@@ -369,12 +375,12 @@ impl Rule {
                 .checked_mul(7)
                 .and_then(|days| add_days(from, days)),
             Cadence::Monthly => add_months(from, self.interval, self.day_of_month),
-            // A yearly rule repeats on the month and day of its next date; 29 February lands on
-            // the 28th in a common year.
+            // A yearly rule keeps the day of its next date, so 29 February lands on the 28th in
+            // a common year and returns to the 29th in a leap one.
             Cadence::Yearly => self
                 .interval
                 .checked_mul(12)
-                .and_then(|months| add_months(from, months, None)),
+                .and_then(|months| add_months(from, months, Some(self.next_date.day()))),
         };
 
         next.map(Some).ok_or_else(too_far)
@@ -490,7 +496,7 @@ mod tests {
 
     #[test]
     fn a_rule_repeats_at_least_once_per_interval() {
-        for interval in [0, -1] {
+        for interval in [0, -1, 1_001] {
             let rule = NewRule {
                 interval,
                 ..rule(Cadence::Daily, date(2026, 12, 1))
@@ -661,11 +667,20 @@ mod tests {
     fn a_yearly_rule_on_a_leap_day_lands_on_the_28th_of_a_common_year() {
         let yearly = stored(Cadence::Yearly, 1, None, date(2028, 2, 29));
 
-        let occurrences = upcoming(&[yearly], date(2028, 2, 29), date(2029, 3, 1)).expect("a list");
+        let occurrences =
+            upcoming(&[yearly], date(2028, 2, 29), date(2032, 12, 31)).expect("a list");
 
+        // A common year holds the day on its last: 2029, 2030 and 2031 answer the 28th, and
+        // 2032 has a 29th again.
         assert_eq!(
             due_dates(&occurrences),
-            [date(2028, 2, 29), date(2029, 2, 28)]
+            [
+                date(2028, 2, 29),
+                date(2029, 2, 28),
+                date(2030, 2, 28),
+                date(2031, 2, 28),
+                date(2032, 2, 29),
+            ]
         );
     }
 
@@ -728,12 +743,27 @@ mod tests {
     }
 
     #[test]
-    fn a_range_that_projects_too_many_occurrences_is_refused() {
+    fn a_range_that_projects_more_dates_than_a_response_can_hold_is_refused() {
         let daily = stored(Cadence::Daily, 1, None, date(2026, 1, 1));
 
-        let error = upcoming(&[daily], date(2026, 1, 1), date(2029, 1, 1))
-            .expect_err("three years of daily occurrences is no list");
+        let error = upcoming(&[daily], date(2026, 1, 1), date(2326, 1, 1))
+            .expect_err("three centuries of daily dates is no list");
 
         assert_eq!(error.field, "to");
+    }
+
+    #[test]
+    fn a_month_of_daily_rules_stays_inside_the_guard() {
+        let rules: Vec<Rule> = (1..=34)
+            .map(|id| Rule {
+                id,
+                ..stored(Cadence::Daily, 1, None, date(2026, 12, 1))
+            })
+            .collect();
+
+        let occurrences =
+            upcoming(&rules, date(2026, 12, 1), date(2026, 12, 31)).expect("a month of dates");
+
+        assert_eq!(occurrences.len(), 34 * 31);
     }
 }

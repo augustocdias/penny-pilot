@@ -341,7 +341,7 @@ fn stored(
         id,
         transaction_type: TransactionType::parse(&transaction_type)?,
         amount_minor,
-        occurred_at: day_from_unix(occurred_at)?,
+        occurred_at: day_from_unix(occurred_at, "occurred_at")?,
         account_id,
         category_id,
         note,

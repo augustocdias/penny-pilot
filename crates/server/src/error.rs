@@ -5,6 +5,7 @@
 //! `laravel::errors::Status`, so a field error keeps the keyed `errors` payload a 422 needs.
 
 use laravel::validation::InvalidInput;
+use laravel_currency::Currency;
 use penny_pilot_core::Violation;
 
 /// A use-case failure at the transport boundary.
@@ -25,6 +26,13 @@ impl ApiError {
     pub fn invalid(violation: Violation) -> Self {
         Self::Invalid(InvalidInput::new().with(violation.field, violation.message))
     }
+}
+
+/// Reads the ISO 4217 code a client sends. Every endpoint that takes a currency reads it here,
+/// so an unknown code answers 422 keyed on `currency` wherever it appears.
+pub(crate) fn read_currency(code: &str) -> Result<Currency, ApiError> {
+    Currency::of(code)
+        .map_err(|error| ApiError::invalid(Violation::new("currency", error.to_string())))
 }
 
 impl From<laravel::Error> for ApiError {

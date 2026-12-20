@@ -24,22 +24,35 @@ pub async fn find(id: i64) -> Result<Rule, ApiError> {
 /// Stores a rule that names a live category. Nothing else is checked: a rule commits spend for a
 /// budget, and no account is involved until the real transaction is entered.
 pub async fn create(rule: NewRule) -> Result<Rule, ApiError> {
-    if Categories.find(rule.category_id).await?.is_none() {
-        return Err(ApiError::invalid(Violation::new(
-            "category_id",
-            format!("No category has id {}.", rule.category_id),
-        )));
-    }
+    live_category(rule.category_id).await?;
 
     Ok(ScheduledTransactions.create(&rule).await?)
 }
 
-pub async fn remove(id: i64) -> Result<(), ApiError> {
-    if ScheduledTransactions.delete(id).await? {
-        return Ok(());
+/// Replaces a rule, so its amount, rhythm or next date can follow the real payments. Advancing
+/// `next_date` is what stops an occurrence being projected once it was logged.
+pub async fn replace(id: i64, rule: NewRule) -> Result<Rule, ApiError> {
+    if ScheduledTransactions.find(id).await?.is_none() {
+        return Err(ApiError::Missing);
     }
 
-    Err(ApiError::Missing)
+    live_category(rule.category_id).await?;
+
+    if !ScheduledTransactions.replace(id, &rule).await? {
+        return Err(ApiError::Missing);
+    }
+
+    Ok(rule.into_rule(id))
+}
+
+pub async fn remove(id: i64) -> Result<(), ApiError> {
+    if ScheduledTransactions.find(id).await?.is_none() {
+        return Err(ApiError::Missing);
+    }
+
+    ScheduledTransactions.soft_delete(id).await?;
+
+    Ok(())
 }
 
 /// Every date the rules project from `from` through `to`, both included, in one currency when
@@ -49,12 +62,8 @@ pub async fn upcoming(
     to: NaiveDate,
     currency: Option<Currency>,
 ) -> Result<Upcoming, ApiError> {
-    let rules = ScheduledTransactions.list().await?;
+    let rules = in_currency(ScheduledTransactions.list().await?, currency);
     let occurrences = scheduled::upcoming(&rules, from, to).map_err(ApiError::invalid)?;
-    let occurrences = occurrences
-        .into_iter()
-        .filter(|occurrence| currency.is_none_or(|currency| occurrence.currency == currency))
-        .collect();
 
     Ok(Upcoming {
         from,
@@ -62,4 +71,24 @@ pub async fn upcoming(
         currency,
         occurrences,
     })
+}
+
+/// The rules of one currency, or every rule when none is named. Filtering before the projection
+/// keeps another currency's dates out of the list, and out of what it costs to build.
+pub fn in_currency(rules: Vec<Rule>, currency: Option<Currency>) -> Vec<Rule> {
+    rules
+        .into_iter()
+        .filter(|rule| currency.is_none_or(|currency| rule.currency == currency))
+        .collect()
+}
+
+async fn live_category(id: i64) -> Result<(), ApiError> {
+    if Categories.find(id).await?.is_none() {
+        return Err(ApiError::invalid(Violation::new(
+            "category_id",
+            format!("No category has id {id}."),
+        )));
+    }
+
+    Ok(())
 }

@@ -1,4 +1,4 @@
-//! The scheduled transaction repository: stored recurring rules as `core::scheduled::Rule`
+//! The scheduled transaction repository: live recurring rules as `core::scheduled::Rule`
 //! (ADR-0013). A rule is only read to project upcoming spend; nothing here writes a
 //! transaction, because a rule never posts (GLOSSARY: scheduled transaction).
 
@@ -27,10 +27,11 @@ type Stored = (i64, i64, i64, String, String, i64, Option<i64>, i64);
 pub struct ScheduledTransactions;
 
 impl ScheduledTransactions {
-    /// Every stored rule, oldest first.
+    /// Every live rule, oldest first.
     pub async fn list(&self) -> laravel::Result<Vec<Rule>> {
         let rows = db::table("scheduled_tx")
             .select(COLUMNS)
+            .filter(col("deleted_at").is_null())
             .order_by("id")
             .get::<Stored>()
             .await?;
@@ -42,6 +43,7 @@ impl ScheduledTransactions {
         let row = db::table("scheduled_tx")
             .select(COLUMNS)
             .filter(col("id").eq(id))
+            .filter(col("deleted_at").is_null())
             .first::<Stored>()
             .await?;
 
@@ -70,14 +72,38 @@ impl ScheduledTransactions {
         Ok(rule.clone().into_rule(id))
     }
 
-    /// Removes the rule and reports whether one was stored, so the caller can answer 404.
-    pub async fn delete(&self, id: i64) -> laravel::Result<bool> {
-        let deleted = db::table("scheduled_tx")
+    /// Replaces the fields of a live rule and reports whether one changed, so the caller can
+    /// answer 404. Advancing `next_date` here is how a logged payment stops being projected.
+    pub async fn replace(&self, id: i64, rule: &NewRule) -> laravel::Result<bool> {
+        let changed = db::table("scheduled_tx")
             .filter(col("id").eq(id))
-            .delete()
+            .filter(col("deleted_at").is_null())
+            .update(values! {
+                category_id: rule.category_id,
+                amount_minor: rule.amount_minor,
+                currency: rule.currency.code(),
+                cadence: rule.cadence.as_str(),
+                interval: rule.interval,
+                day_of_month: rule.day_of_month.map(i64::from),
+                next_date: day_to_unix(rule.next_date),
+                updated_at: db::raw!("CURRENT_TIMESTAMP")
+            })
             .await?;
 
-        Ok(deleted > 0)
+        Ok(changed > 0)
+    }
+
+    /// Marks the rule instead of removing it, so a report that read it keeps resolving
+    /// (spec #25).
+    pub async fn soft_delete(&self, id: i64) -> laravel::Result<()> {
+        db::query!(
+            "UPDATE scheduled_tx SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP \
+             WHERE id = {id} AND deleted_at IS NULL"
+        )
+        .statement()
+        .await?;
+
+        Ok(())
     }
 }
 
@@ -87,7 +113,7 @@ impl ScheduledTransactions {
 fn stored(row: Stored) -> laravel::Result<Rule> {
     let (id, category_id, amount_minor, currency, cadence, interval, day_of_month, next_date) = row;
 
-    let next_date: NaiveDate = day_from_unix(next_date)?;
+    let next_date: NaiveDate = day_from_unix(next_date, "next_date")?;
     let cadence = Cadence::parse(&cadence)?;
     let day_of_month = day_of_month
         .map(|day| {

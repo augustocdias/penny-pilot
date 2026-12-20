@@ -278,6 +278,7 @@ async fn a_request_that_breaks_a_rule_is_refused(app: Application) {
     for (change, field) in [
         (json!({ "cadence": "hourly" }), "cadence"),
         (json!({ "interval": 0 }), "interval"),
+        (json!({ "interval": 1_001 }), "interval"),
         (json!({ "amount_minor": 0 }), "amount_minor"),
         (json!({ "currency": "XYZ" }), "currency"),
         (json!({ "next_date": "31/12/2026" }), "next_date"),
@@ -433,6 +434,20 @@ async fn committed_spend_is_the_actual_spend_plus_the_projection(app: Applicatio
     assert_eq!(line["committed_minor"], 5_000);
     assert_eq!(line["remaining_minor"], 5_000);
 
+    // A rule in another currency commits nothing against a euro budget.
+    create_rule(
+        &app,
+        json!({
+            "amount_minor": 70_000,
+            "currency": "USD",
+            "category_id": groceries,
+            "cadence": "monthly",
+            "interval": 1,
+            "next_date": "2026-12-21"
+        }),
+    )
+    .await;
+
     // The parent commits what its child does, and one rule of another month is not this month's.
     let parent = budget_line(&app, food).await;
     assert_eq!(parent["projected_minor"], 2_000);
@@ -516,6 +531,111 @@ async fn an_upcoming_list_names_a_range_it_can_project(app: Application) {
         .await
         .assert_unprocessable()
         .assert_invalid(&["from"]);
+}
+
+#[laravel::test(app = boot)]
+async fn a_rule_can_be_edited_and_its_projection_follows(app: Application) {
+    let transport = category(&app, "Transport").await;
+
+    let rule = create_rule(
+        &app,
+        json!({
+            "amount_minor": 2_000,
+            "currency": "EUR",
+            "category_id": transport,
+            "cadence": "monthly",
+            "interval": 1,
+            "next_date": "2026-12-05"
+        }),
+    )
+    .await;
+    let id = rule["id"].as_i64().expect("the rule id");
+
+    // Logging the December payment moves the rule on, so the month stops committing it twice.
+    app.put(format!("/api/scheduled-transactions/{id}"))
+        .json(json!({
+            "amount_minor": 2_400,
+            "currency": "EUR",
+            "category_id": transport,
+            "cadence": "monthly",
+            "interval": 1,
+            "next_date": "2027-01-05"
+        }))
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "id": id,
+            "amount_minor": 2_400,
+            "currency": "EUR",
+            "category_id": transport,
+            "cadence": "monthly",
+            "interval": 1,
+            "day_of_week": null,
+            "day_of_month": 5,
+            "next_date": "2027-01-05"
+        }));
+
+    let december = upcoming(&app, "from=2026-12-01&to=2026-12-31").await;
+    assert!(dates(&december).is_empty(), "December is no longer due");
+
+    let january = upcoming(&app, "from=2027-01-01&to=2027-01-31").await;
+    assert_eq!(dates(&january), ["2027-01-05"]);
+    assert_eq!(january["occurrences"][0]["amount_minor"], 2_400);
+
+    app.assert_database_count("scheduled_tx", 1).await;
+
+    app.put("/api/scheduled-transactions/999999")
+        .json(json!({
+            "amount_minor": 2_400,
+            "currency": "EUR",
+            "category_id": transport,
+            "cadence": "monthly",
+            "interval": 1,
+            "next_date": "2027-01-05"
+        }))
+        .await
+        .assert_not_found();
+
+    app.put(format!("/api/scheduled-transactions/{id}"))
+        .json(json!({
+            "amount_minor": 2_400,
+            "currency": "EUR",
+            "category_id": 999_999,
+            "cadence": "monthly",
+            "interval": 1,
+            "next_date": "2027-01-05"
+        }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["category_id"]);
+}
+
+#[laravel::test(app = boot)]
+async fn a_removed_rule_leaves_the_projection(app: Application) {
+    let transport = category(&app, "Transport").await;
+
+    let rule = create_rule(
+        &app,
+        json!({
+            "amount_minor": 2_500,
+            "currency": "EUR",
+            "category_id": transport,
+            "cadence": "weekly",
+            "interval": 1,
+            "day_of_week": "monday",
+            "next_date": "2026-12-07"
+        }),
+    )
+    .await;
+    let id = rule["id"].as_i64().expect("the rule id");
+
+    app.delete(format!("/api/scheduled-transactions/{id}"))
+        .await
+        .assert_no_content();
+
+    let listed = upcoming(&app, "from=2026-12-01&to=2026-12-31").await;
+    assert!(dates(&listed).is_empty());
+    app.assert_database_count("scheduled_tx", 1).await;
 }
 
 #[laravel::test(app = boot)]

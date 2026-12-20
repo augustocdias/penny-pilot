@@ -9,7 +9,7 @@ use laravel_currency::Currency;
 use penny_pilot_core::Violation;
 use penny_pilot_core::budgets::{Budget, BudgetView, NewBudget, Period};
 
-use crate::error::ApiError;
+use crate::error::{ApiError, read_currency};
 
 #[laravel::input]
 pub struct BudgetInput {
@@ -105,9 +105,4 @@ fn read_period(period: Option<&str>) -> Result<Period, ApiError> {
     })?;
 
     Period::parse(period).map_err(ApiError::invalid)
-}
-
-pub(crate) fn read_currency(code: &str) -> Result<Currency, ApiError> {
-    Currency::of(code)
-        .map_err(|error| ApiError::invalid(Violation::new("currency", error.to_string())))
 }

@@ -17,6 +17,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.big_integer("day_of_month").nullable();
             table.big_integer("next_date");
             table.timestamps();
+            table.soft_deletes();
             table.index(["category_id"]);
         })
         .await?;

@@ -32,12 +32,13 @@ pub(crate) fn day_to_unix(day: NaiveDate) -> i64 {
         .timestamp()
 }
 
-/// The day a stored Unix timestamp names. A timestamp this version cannot read is refused
-/// instead of served, so a hand-edited database cannot answer with an unreadable date.
-pub(crate) fn day_from_unix(seconds: i64) -> Result<NaiveDate, Violation> {
+/// The day a stored Unix timestamp names, keyed by the field the column belongs to. A timestamp
+/// this version cannot read is refused instead of served, so a hand-edited database cannot
+/// answer with an unreadable date.
+pub(crate) fn day_from_unix(seconds: i64, field: &'static str) -> Result<NaiveDate, Violation> {
     DateTime::<chrono::Utc>::from_timestamp(seconds, 0)
         .map(|at| at.date_naive())
-        .ok_or_else(|| Violation::new("date", format!("`{seconds}` is not a Unix timestamp.")))
+        .ok_or_else(|| Violation::new(field, format!("`{seconds}` is not a Unix timestamp.")))
 }
 
 /// The `DATABASE_URL` the `sqlite` driver reads. The path comes from `config.toml`

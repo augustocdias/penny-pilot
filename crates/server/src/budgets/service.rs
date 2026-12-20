@@ -7,7 +7,7 @@ use laravel_currency::Currency;
 use penny_pilot_core::Violation;
 use penny_pilot_core::accounts::Account;
 use penny_pilot_core::budgets::{self, Budget, BudgetView, NewBudget, Period, Spend};
-use penny_pilot_core::scheduled::{self, Rule};
+use penny_pilot_core::scheduled;
 use penny_pilot_core::spend::expenses;
 use penny_pilot_core::transactions::Transaction;
 use penny_pilot_persistence::accounts::Accounts;
@@ -121,13 +121,16 @@ pub async fn view(period: Period, currency: Currency) -> Result<BudgetView, ApiE
 /// What the scheduled rules project for `period` in `currency`, one total per category: an
 /// occurrence spends on the category its rule names. Nothing is stored; a rule only commits.
 async fn projected(period: Period, currency: Currency) -> Result<Vec<Spend>, ApiError> {
-    let rules: Vec<Rule> = ScheduledTransactions.list().await?;
+    // limit: a rule keeps projecting every date it still names, whether or not the real payment
+    // was logged; the client advances `next_date` through PUT. Revisit when a transaction can be
+    // matched to the occurrence it settles.
+    let rules =
+        crate::scheduled::service::in_currency(ScheduledTransactions.list().await?, Some(currency));
     let occurrences = scheduled::upcoming(&rules, period.first_day(), period.last_day())
         .map_err(ApiError::invalid)?;
 
     Ok(occurrences
         .into_iter()
-        .filter(|occurrence| occurrence.currency == currency)
         .map(|occurrence| Spend {
             category_id: occurrence.category_id,
             period: Period::of(occurrence.due_on),
