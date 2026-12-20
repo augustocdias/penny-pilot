@@ -56,7 +56,10 @@ impl ViewQuery {
 
     fn currency(&self) -> Result<Currency, ApiError> {
         let currency = self.currency.as_deref().ok_or_else(|| {
-            ApiError::invalid(Violation::new("currency", "A budget view names a currency."))
+            ApiError::invalid(Violation::new(
+                "currency",
+                "A budget view names a currency.",
+            ))
         })?;
 
         read_currency(currency)
@@ -82,9 +85,7 @@ pub async fn index(Query(query): Query<ViewQuery>) -> laravel::Result<Json<Budge
     let period = query.period()?;
     let currency = query.currency()?;
 
-    Ok(Json(
-        service::view(period, currency, query.rollover).await?,
-    ))
+    Ok(Json(service::view(period, currency, query.rollover).await?))
 }
 
 pub async fn store(request: Request) -> laravel::Result<Json<Budget>> {

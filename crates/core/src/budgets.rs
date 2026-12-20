@@ -183,7 +183,10 @@ pub fn view(
     }
 
     for spend in spend {
-        *lookup.spend.entry((spend.category_id, spend.period)).or_default() += spend.amount_minor;
+        *lookup
+            .spend
+            .entry((spend.category_id, spend.period))
+            .or_default() += spend.amount_minor;
     }
 
     let children = children(categories);
@@ -272,12 +275,7 @@ impl Lookup {
             return Ok(carried);
         }
 
-        let Some(first) = self
-            .budgets
-            .keys()
-            .map(|(_, period)| *period)
-            .min()
-        else {
+        let Some(first) = self.budgets.keys().map(|(_, period)| *period).min() else {
             return Ok(carried);
         };
 
@@ -510,10 +508,7 @@ mod tests {
     fn a_parent_carry_pays_for_spend_booked_on_the_parent_itself() {
         let january = period("2026-01");
         let february = period("2026-02");
-        let budgets = [
-            budget(2, january, 10_000),
-            budget(2, february, 10_000),
-        ];
+        let budgets = [budget(2, january, 10_000), budget(2, february, 10_000)];
         let spend = [spent(1, january, 4_000)];
 
         let view = view(&tree(), &budgets, &spend, february, true);

@@ -138,7 +138,10 @@ async fn a_budget_is_set_per_category_and_month(app: Application) {
     assert_eq!(line(&december, food)["budget_minor"], 50_000);
 
     let november = view(&app, "period=2026-11&currency=EUR").await;
-    assert_eq!(line(&november, food)["budget_minor"], serde_json::Value::Null);
+    assert_eq!(
+        line(&november, food)["budget_minor"],
+        serde_json::Value::Null
+    );
 }
 
 #[laravel::test(app = boot)]
@@ -298,7 +301,10 @@ async fn a_month_before_the_first_target_still_counts_its_spend(app: Application
 
     let december = view(&app, "period=2026-12&currency=EUR").await;
     assert_eq!(line(&december, food)["spent_minor"], 3_000);
-    assert_eq!(line(&december, food)["budget_minor"], serde_json::Value::Null);
+    assert_eq!(
+        line(&december, food)["budget_minor"],
+        serde_json::Value::Null
+    );
 }
 
 #[laravel::test(app = boot)]
@@ -331,7 +337,10 @@ async fn a_budget_is_removed(app: Application) {
         .assert_no_content();
 
     let december = view(&app, "period=2026-12&currency=EUR").await;
-    assert_eq!(line(&december, food)["budget_minor"], serde_json::Value::Null);
+    assert_eq!(
+        line(&december, food)["budget_minor"],
+        serde_json::Value::Null
+    );
 
     app.delete(format!("/api/budgets?category_id={food}&period=2026-12"))
         .await
