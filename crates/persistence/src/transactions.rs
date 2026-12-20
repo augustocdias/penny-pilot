@@ -179,6 +179,25 @@ impl Transactions {
         .await
     }
 
+    /// Gives a live, still-uncategorized transaction its category, and reports whether one
+    /// changed. A category a person set first wins, and a transaction that grew split lines
+    /// meanwhile is left alone: both are states a rule or model suggestion must not overwrite.
+    pub async fn set_category(&self, id: i64, category_id: i64) -> laravel::Result<bool> {
+        let splits = db::table("split").filter(col("transaction_id").eq(id));
+        let changed = db::table("transaction")
+            .filter(col("id").eq(id))
+            .filter(col("deleted_at").is_null())
+            .filter(col("category_id").is_null())
+            .filter(!db::exists(splits))
+            .update(values! {
+                category_id: category_id,
+                updated_at: db::raw!("CURRENT_TIMESTAMP")
+            })
+            .await?;
+
+        Ok(changed > 0)
+    }
+
     /// Whether a stored row already carries this source transaction id, ignoring one
     /// transaction (the one being replaced). The unique index is the backstop; this check turns
     /// the common duplicate into a request error instead of a failed write.

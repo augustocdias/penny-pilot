@@ -3,6 +3,7 @@
 //! may carry split lines that add up to the amount. The handlers only decode the request and
 //! map [`service`] outcomes to HTTP (ADR-0013).
 
+pub mod jobs;
 pub mod service;
 
 use laravel::http::Created;

@@ -2,16 +2,21 @@
 //! nothing here talks to a provider or a keychain.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use penny_pilot_core::ports::{BoxFuture, ModelProvider, SecretStore, Suggestion};
 use penny_pilot_core::{Error, Result, Secret};
 
 /// A classifier whose answer the test chooses.
+///
+/// It can fail its first calls, so a test can watch a job retry (ADR-0007).
 #[derive(Debug, Clone)]
 pub struct FakeModel {
     suggestion: Suggestion,
     answer: Option<String>,
+    failures: Arc<AtomicUsize>,
+    failure: String,
 }
 
 impl FakeModel {
@@ -22,7 +27,16 @@ impl FakeModel {
                 confidence,
             },
             answer: None,
+            failures: Arc::new(AtomicUsize::new(0)),
+            failure: String::new(),
         }
+    }
+
+    /// Fail the first `times` calls, then answer with the suggestion.
+    pub fn failing_first(mut self, times: usize, message: impl Into<String>) -> Self {
+        self.failures = Arc::new(AtomicUsize::new(times));
+        self.failure = message.into();
+        self
     }
 
     /// Also answer the reasoning role with a fixed text.
@@ -38,7 +52,21 @@ impl ModelProvider for FakeModel {
     }
 
     fn classify(&self, _merchant: &str) -> BoxFuture<'_, Result<Suggestion>> {
+        let failed = self
+            .failures
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+
+        if failed {
+            let failure = self.failure.clone();
+
+            return Box::pin(async move { Err(Error::Backend(failure)) });
+        }
+
         let suggestion = self.suggestion.clone();
+
         Box::pin(async move { Ok(suggestion) })
     }
 
