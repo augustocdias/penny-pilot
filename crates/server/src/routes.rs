@@ -33,13 +33,12 @@ pub fn api(route: &mut Router) {
 
     route.get("/merchants", merchants::index);
     route.post("/merchants", merchants::store);
-    // Resolving is registered before `{id}` so the literal path wins.
     route.post("/merchants/resolve", merchants::resolve);
     route.get("/merchants/{id}", merchants::show);
     route.get("/merchants/{id}/patterns", merchants::patterns);
     route.post("/merchants/{id}/patterns", merchants::store_pattern);
     route.patch(
-        "/merchants/{id}/patterns/{pattern}",
+        "/merchants/{id}/patterns/{pattern_id}",
         merchants::update_pattern,
     );
     route.get("/merchants/{id}/rule", merchants::rule);

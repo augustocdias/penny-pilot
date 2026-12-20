@@ -56,13 +56,13 @@ pub async fn store_pattern(
 }
 
 pub async fn update_pattern(
-    Params((id, pattern)): Params<(i64, i64)>,
+    Params((id, pattern_id)): Params<(i64, i64)>,
     request: Request,
 ) -> laravel::Result<Json<Pattern>> {
     let input: PatternInput = request.parse()?;
 
     Ok(Json(
-        service::edit_pattern(id, pattern, &input.pattern).await?,
+        service::edit_pattern(id, pattern_id, &input.pattern).await?,
     ))
 }
 
