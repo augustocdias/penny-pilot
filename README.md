@@ -79,10 +79,11 @@ steps with a status each — `done`, `current`, `pending`, or `optional` for the
 
 The two config steps rewrite `config.toml` through a staged file that is validated as the next
 start reads it, so a refused write leaves the previous file in place. `restart_required` says the
-file holds values this process did not boot with; a start with no file begins that way, and the
-first save creates it. A symlinked `config.toml` is written through so the link survives. When
-home-manager owns the file it is read-only, and the step answers 409 with the path: set the same
-keys in the module instead.
+file holds values this process did not boot with, and a start with no file needs the restart once
+the first save creates it. A provider submitted without an endpoint keeps the saved one unless it
+names a different provider, which drops the old address. A symlinked `config.toml` is written
+through so the link survives. When home-manager owns the file it is read-only, and the step
+answers 409 with the path: set the same keys in the module instead.
 
 ## Backup and restore
 

@@ -16,7 +16,7 @@ use penny_pilot_core::ports::SecretStore;
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::accounts;
-use crate::bootstrap::{self, AppConfig};
+use crate::bootstrap::AppConfig;
 use crate::error::ApiError;
 
 /// Serializes the read-modify-write of `config.toml`. Two steps that land together must not
@@ -68,12 +68,16 @@ pub async fn provider(
 
     edit(&config, |document| {
         let model = section(document, "model")?;
-        let previous = model.get("provider").and_then(Item::as_str);
-        let switched = previous != Some(setup.provider.as_str());
-        model["provider"] = value(setup.provider.as_str());
+        let previous = model
+            .get("provider")
+            .and_then(Item::as_str)
+            .and_then(Provider::parse);
         // A re-submit that leaves the endpoint out keeps the saved one, so changing a model name
-        // never moves the key to the provider's own address. A different provider drops it, so
-        // its key never goes to the previous provider's address either.
+        // never moves the key to the provider's own address. A switch away from a named provider
+        // drops it, so the new vendor's key never goes to the old address.
+        let switched = previous
+            .is_some_and(|previous| previous != Provider::None && previous != setup.provider);
+        model["provider"] = value(setup.provider.as_str());
         if let Some(endpoint) = setup.endpoint.as_deref() {
             model["endpoint"] = value(endpoint);
         } else if switched {
@@ -211,7 +215,7 @@ fn keep_key(setup: &ProviderSetup, secrets: &Arc<dyn SecretStore>) -> laravel::R
 }
 
 async fn first_run(config: &AppConfig) -> laravel::Result<FirstRun> {
-    let path = config_file(config);
+    let path = config.target_file();
     let saved = saved_config(&path)?;
     let accounts = !accounts::service::list().await?.is_empty();
     let provider = provider_configured(&saved);
@@ -219,7 +223,7 @@ async fn first_run(config: &AppConfig) -> laravel::Result<FirstRun> {
 
     Ok(FirstRun {
         complete: onboarding::complete(accounts, provider, backup),
-        restart_required: config.restart_required(&path),
+        restart_required: config.restart_required(),
         steps: onboarding::progress(accounts, provider, backup),
     })
 }
@@ -249,15 +253,6 @@ fn named(model: Option<&str>) -> bool {
     model.is_some_and(|model| !model.trim().is_empty())
 }
 
-/// The file the wizard writes: the one this process was booted from, else where `config.toml`
-/// belongs (ADR-0010).
-fn config_file(config: &AppConfig) -> PathBuf {
-    config
-        .file()
-        .map(Path::to_owned)
-        .unwrap_or_else(bootstrap::config_file)
-}
-
 /// Rewrites the configuration and publishes it in a single rename, so a reader never sees a
 /// half-written file. The staged file is validated as the next start would read it before it
 /// replaces the original.
@@ -267,7 +262,7 @@ fn edit(
 ) -> laravel::Result<()> {
     let _writing = WRITE.lock().unwrap_or_else(|error| error.into_inner());
 
-    let named = config_file(config);
+    let named = config.target_file();
     if config.file().is_some() && !named.exists() {
         return Err(storage_error(format!(
             "{} was removed while the server ran; restore it and restart",

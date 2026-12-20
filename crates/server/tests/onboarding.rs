@@ -40,6 +40,20 @@ classifier_model = "llama3.2"
 concurrency = 3
 "#;
 
+/// An endpoint the owner set before naming a provider; the first provider submitted keeps it.
+const OWNER_ENDPOINT: &str = r#"
+[app]
+bind = "127.0.0.1:8787"
+database_path = "DATABASE_PATH"
+
+[model]
+endpoint = "http://gpu-box:11434"
+classifier_model = "llama3.2"
+
+[queue]
+concurrency = 3
+"#;
+
 /// `[app]` written as an inline table, which the loader accepts like a section.
 const INLINE: &str = r#"
 app = { bind = "127.0.0.1:8787", database_path = "DATABASE_PATH" }
@@ -65,6 +79,28 @@ fn boot_managed() -> Application {
 
 fn boot_one_role() -> Application {
     boot_from(ONE_ROLE, false)
+}
+
+fn boot_owner_endpoint() -> Application {
+    boot_from(OWNER_ENDPOINT, false)
+}
+
+/// A first start with no `config.toml` at all: the defaults, a temp file the wizard may write,
+/// and no process environment set (`set_var` is unsafe in edition 2024).
+fn boot_defaults() -> Application {
+    // Leaked on purpose: the application and its SQLite file outlive this call.
+    let dir = tempfile::tempdir().expect("a temp dir").keep();
+    let mut config = AppConfig::load(None)
+        .expect("the defaults load")
+        .with_target(dir.join("config.toml"));
+    config.app.database_path = Some(dir.join("penny-pilot.sqlite"));
+    let secrets: Arc<dyn SecretStore> = FakeSecretStore::with("unused_api_key", "unused");
+
+    configure_with(config, Models::default(), secrets, &dir)
+        .expect("the application builds")
+        .for_testing(&dir)
+        .refresh_database()
+        .create()
 }
 
 fn boot_from(template: &str, managed: bool) -> Application {
@@ -471,4 +507,85 @@ async fn switching_provider_drops_the_previous_endpoint(app: Application) {
         saved.model.endpoint, None,
         "the new provider's key must not go to the old provider's address"
     );
+}
+
+/// The endpoint the owner set belongs to no provider yet, so the first provider submitted keeps
+/// it instead of quietly discarding the owner's address.
+#[laravel::test(app = boot_owner_endpoint)]
+async fn the_first_provider_keeps_the_endpoint_the_owner_set(app: Application) {
+    app.post("/api/onboarding/provider")
+        .json(json!({
+            "provider": "ollama",
+            "classifier_model": "llama3.2",
+            "reasoning_model": "qwen3"
+        }))
+        .await
+        .assert_ok();
+
+    let saved = AppConfig::load(Some(&config(&app).await)).expect("the configuration loads");
+    assert_eq!(saved.model.provider, Provider::Ollama);
+    assert_eq!(
+        saved.model.endpoint.as_deref(),
+        Some("http://gpu-box:11434")
+    );
+}
+
+/// A first start with no `config.toml` writes one, and the running process answers that it
+/// still holds the defaults until it restarts.
+#[laravel::test(app = boot_defaults)]
+async fn a_first_save_with_no_config_file_asks_for_a_restart(app: Application) {
+    let start = first_run(&app).await;
+    assert_eq!(
+        steps(&start, "status"),
+        ["current", "pending", "pending", "optional"]
+    );
+    assert_eq!(start["restart_required"], false);
+
+    let target = app.resolve::<AppConfig>().await.target_file();
+    let backups = target.parent().expect("a temp dir").join("backups");
+
+    app.post("/api/accounts")
+        .json(json!({ "name": "Everyday", "type": "checking", "currency": "EUR" }))
+        .await
+        .assert_created();
+
+    app.post("/api/onboarding/provider")
+        .json(json!({
+            "provider": "ollama",
+            "endpoint": "http://127.0.0.1:9",
+            "classifier_model": "llama3.2",
+            "reasoning_model": "qwen3"
+        }))
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "complete": false,
+            "restart_required": true,
+            "steps": [
+                { "step": "accounts", "status": "done" },
+                { "step": "provider", "status": "done" },
+                { "step": "backup", "status": "current" },
+                { "step": "optional", "status": "optional" }
+            ]
+        }));
+
+    app.post("/api/onboarding/backup")
+        .json(json!({ "backup_dir": backups.display().to_string() }))
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "complete": true,
+            "restart_required": true,
+            "steps": [
+                { "step": "accounts", "status": "done" },
+                { "step": "provider", "status": "done" },
+                { "step": "backup", "status": "done" },
+                { "step": "optional", "status": "optional" }
+            ]
+        }));
+
+    // The file this process did not boot from now holds the wizard's answers.
+    let saved = AppConfig::load(Some(&target)).expect("the configuration loads");
+    assert_eq!(saved.model.provider, Provider::Ollama);
+    assert_eq!(saved.app.backup_dir.as_deref(), Some(backups.as_path()));
 }

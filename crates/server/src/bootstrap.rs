@@ -53,6 +53,10 @@ pub struct AppConfig {
     /// values the file no longer has (ADR-0010 needs a restart to apply a change).
     #[serde(skip)]
     booted: Option<String>,
+    /// Where a first run writes `config.toml` when this process booted from the defaults, so a
+    /// harness can name the file without touching the process environment (ADR-0014).
+    #[serde(skip)]
+    target: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -256,16 +260,30 @@ impl AppConfig {
         self.path.as_deref()
     }
 
-    /// Whether the file at `path` holds values this process did not boot with, so the running
-    /// process still answers with the old ones until it restarts (ADR-0010). A boot from the
-    /// defaults counts as a change once a file exists there, and a file that is gone counts as
-    /// one.
-    pub fn restart_required(&self, path: &Path) -> bool {
+    /// Names the file a first run writes when this configuration booted from the defaults.
+    pub fn with_target(mut self, path: impl Into<PathBuf>) -> Self {
+        self.target = Some(path.into());
+        self
+    }
+
+    /// The file the next start reads: the one this process booted from, else where a first run
+    /// writes `config.toml` (ADR-0010).
+    pub fn target_file(&self) -> PathBuf {
+        self.path
+            .clone()
+            .or_else(|| self.target.clone())
+            .unwrap_or_else(config_file)
+    }
+
+    /// Whether the file the next start reads holds values this process did not boot with, so the
+    /// running process still answers with the old ones (ADR-0010). A boot from the defaults read
+    /// no file, so a file at that path is a change, and a booted file that is gone is one too.
+    pub fn restart_required(&self) -> bool {
         match self.booted.as_deref() {
-            Some(booted) => std::fs::read_to_string(path)
+            Some(booted) => std::fs::read_to_string(self.target_file())
                 .map(|saved| saved != booted)
                 .unwrap_or(true),
-            None => path.exists(),
+            None => self.target_file().exists(),
         }
     }
 
