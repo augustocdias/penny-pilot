@@ -201,8 +201,13 @@ pub struct BudgetLine {
     pub budget_minor: Option<i64>,
     /// Unused surplus carried in from earlier months; always zero when the toggle is off.
     pub carry_minor: i64,
+    /// What the month recorded.
     pub spent_minor: i64,
-    /// `budget_minor + carry_minor - spent_minor`, absent when the month has no target.
+    /// What the scheduled rules project for the month.
+    pub projected_minor: i64,
+    /// `spent_minor + projected_minor`: what the month obliges.
+    pub committed_minor: i64,
+    /// `budget_minor + carry_minor - committed_minor`, absent when the month has no target.
     pub remaining_minor: Option<i64>,
 }
 
@@ -215,12 +220,15 @@ pub struct BudgetView {
     pub lines: Vec<BudgetLine>,
 }
 
-/// Totals every category for `period`. `budgets` are the stored rows of `currency` and `spend`
-/// the expense amounts already added up per category and month, so this call only reads them.
+/// Totals every category for `period`. `budgets` are the stored rows of `currency`, `spend` the
+/// expense amounts already added up per category and month, and `projected` what the scheduled
+/// rules project, so this call only reads them. A projection is never stored: it counts as
+/// committed spend while the real transaction is still entered by hand.
 pub fn view(
     categories: &[Category],
     budgets: &[Budget],
     spend: &[Spend],
+    projected: &[Spend],
     period: Period,
     currency: Currency,
     rollover: bool,
@@ -228,6 +236,7 @@ pub fn view(
     let mut lookup = Lookup {
         budgets: HashMap::new(),
         spend: HashMap::new(),
+        projected: HashMap::new(),
     };
 
     for budget in budgets {
@@ -243,14 +252,23 @@ pub fn view(
             .or_default() += spend.amount_minor;
     }
 
+    for projection in projected {
+        *lookup
+            .projected
+            .entry((projection.category_id, projection.period))
+            .or_default() += projection.amount_minor;
+    }
+
     let children = children(categories);
     let carried = lookup.carried(categories, &children, period, rollover)?;
 
     let mut path = Vec::new();
     let mut lines = Vec::with_capacity(categories.len());
     for category in categories {
-        let (budget, spent) = lookup.totals(category.id, period, &children, &mut path)?;
+        let (budget, spent, projected) =
+            lookup.totals(category.id, period, &children, &mut path)?;
         let carry = carried.get(&category.id).copied().unwrap_or(0);
+        let committed = spent.saturating_add(projected);
 
         lines.push(BudgetLine {
             category_id: category.id,
@@ -259,8 +277,10 @@ pub fn view(
             budget_minor: budget,
             carry_minor: carry,
             spent_minor: spent,
+            projected_minor: projected,
+            committed_minor: committed,
             remaining_minor: budget
-                .map(|budget| budget.saturating_add(carry).saturating_sub(spent)),
+                .map(|budget| budget.saturating_add(carry).saturating_sub(committed)),
         });
     }
 
@@ -275,18 +295,20 @@ pub fn view(
 struct Lookup {
     budgets: HashMap<(i64, Period), i64>,
     spend: HashMap<(i64, Period), i64>,
+    projected: HashMap<(i64, Period), i64>,
 }
 
 impl Lookup {
-    /// A category's target and spend for one month, with everything below it added in. A parent's
-    /// target is the sum of its children's, so a row stored against a parent never counts.
+    /// A category's target, spend and projection for one month, with everything below it added
+    /// in. A parent's target is the sum of its children's, so a row stored against a parent
+    /// never counts.
     fn totals(
         &self,
         id: i64,
         month: Period,
         children: &HashMap<i64, Vec<i64>>,
         path: &mut Vec<i64>,
-    ) -> Result<(Option<i64>, i64), Violation> {
+    ) -> Result<(Option<i64>, i64, i64), Violation> {
         if path.contains(&id) {
             return Err(Violation::new(
                 "category_id",
@@ -301,22 +323,27 @@ impl Lookup {
             .then(|| self.budgets.get(&(id, month)).copied())
             .flatten();
         let mut spent = 0i64;
+        let mut projected = 0i64;
 
         for child in below {
-            let (child_budget, child_spent) = self.totals(*child, month, children, path)?;
+            let (child_budget, child_spent, child_projected) =
+                self.totals(*child, month, children, path)?;
             budget = add(budget, child_budget)?;
             spent = spent.saturating_add(child_spent);
+            projected = projected.saturating_add(child_projected);
         }
 
         spent = spent.saturating_add(self.spent(id, month));
+        projected = projected.saturating_add(self.projected(id, month));
         path.pop();
 
-        Ok((budget, spent))
+        Ok((budget, spent, projected))
     }
 
     /// What each category carried into `period`. Every month from the first one with a target
     /// leaves its own target minus its spend, and an overspent month leaves nothing. A parent
-    /// pools its children, so a child's overspend eats what a sibling saved.
+    /// pools its children, so a child's overspend eats what a sibling saved. Only actual spend
+    /// counts: a projection is a month's obligation, not money that was left over.
     fn carried(
         &self,
         categories: &[Category],
@@ -337,7 +364,7 @@ impl Lookup {
         let mut path = Vec::new();
         while month < period {
             for category in categories {
-                let (budget, spent) = self.totals(category.id, month, children, &mut path)?;
+                let (budget, spent, _) = self.totals(category.id, month, children, &mut path)?;
                 let carried = carried.entry(category.id).or_default();
                 *carried = carried
                     .saturating_add(budget.unwrap_or(0))
@@ -353,6 +380,10 @@ impl Lookup {
 
     fn spent(&self, id: i64, month: Period) -> i64 {
         self.spend.get(&(id, month)).copied().unwrap_or(0)
+    }
+
+    fn projected(&self, id: i64, month: Period) -> i64 {
+        self.projected.get(&(id, month)).copied().unwrap_or(0)
     }
 }
 
@@ -446,7 +477,27 @@ mod tests {
         period: Period,
         rollover: bool,
     ) -> BudgetView {
-        super::view(categories, budgets, spend, period, eur(), rollover).expect("a readable view")
+        projected(categories, budgets, spend, &[], period, rollover)
+    }
+
+    fn projected(
+        categories: &[Category],
+        budgets: &[Budget],
+        spend: &[Spend],
+        projection: &[Spend],
+        period: Period,
+        rollover: bool,
+    ) -> BudgetView {
+        super::view(
+            categories,
+            budgets,
+            spend,
+            projection,
+            period,
+            eur(),
+            rollover,
+        )
+        .expect("a readable view")
     }
 
     fn line(view: &BudgetView, category_id: i64) -> &BudgetLine {
@@ -645,7 +696,7 @@ mod tests {
             category(2, "Groceries", Some(1)),
         ];
 
-        let error = super::view(&cycle, &[], &[], period("2026-12"), eur(), false)
+        let error = super::view(&cycle, &[], &[], &[], period("2026-12"), eur(), false)
             .expect_err("a cycle cannot be totalled");
 
         assert_eq!(error.field, "category_id");
@@ -656,7 +707,7 @@ mod tests {
         let december = period("2026-12");
         let budgets = [budget(2, december, i64::MAX), budget(3, december, 1)];
 
-        let error = super::view(&tree(), &budgets, &[], december, eur(), false)
+        let error = super::view(&tree(), &budgets, &[], &[], december, eur(), false)
             .expect_err("a parent total past i64 cannot be shown");
 
         assert_eq!(error.field, "amount_minor");
@@ -683,5 +734,75 @@ mod tests {
             .field,
             "amount_minor"
         );
+    }
+
+    #[test]
+    fn a_period_ends_on_the_last_day_of_its_month() {
+        for (key, last) in [
+            ("2026-12", (2026, 12, 31)),
+            ("2027-02", (2027, 2, 28)),
+            ("2028-02", (2028, 2, 29)),
+        ] {
+            assert_eq!(
+                period(key).last_day(),
+                NaiveDate::from_ymd_opt(last.0, last.1, last.2).expect("a date")
+            );
+        }
+    }
+
+    #[test]
+    fn a_projection_counts_as_committed_spend_against_the_budget() {
+        let december = period("2026-12");
+        let budgets = [budget(2, december, 10_000)];
+        let spend = [spent(2, december, 3_000)];
+        let projection = [spent(2, december, 2_000)];
+
+        let view = projected(&tree(), &budgets, &spend, &projection, december, false);
+
+        assert_eq!(line(&view, 2).spent_minor, 3_000);
+        assert_eq!(line(&view, 2).projected_minor, 2_000);
+        assert_eq!(line(&view, 2).committed_minor, 5_000);
+        assert_eq!(line(&view, 2).remaining_minor, Some(5_000));
+    }
+
+    #[test]
+    fn a_parent_commits_what_its_children_project() {
+        let december = period("2026-12");
+        let projection = [spent(2, december, 2_000), spent(3, december, 1_500)];
+
+        let view = projected(&tree(), &[], &[], &projection, december, false);
+
+        assert_eq!(line(&view, 1).projected_minor, 3_500);
+        assert_eq!(line(&view, 1).committed_minor, 3_500);
+        assert_eq!(line(&view, 4).committed_minor, 0);
+        assert_eq!(line(&view, 1).remaining_minor, None);
+    }
+
+    #[test]
+    fn a_category_without_a_target_still_shows_what_it_commits() {
+        let december = period("2026-12");
+        let projection = [spent(4, december, 2_000)];
+
+        let view = projected(&tree(), &[], &[], &projection, december, false);
+
+        assert_eq!(line(&view, 4).committed_minor, 2_000);
+        assert_eq!(line(&view, 4).budget_minor, None);
+        assert_eq!(line(&view, 4).remaining_minor, None);
+    }
+
+    #[test]
+    fn the_carry_comes_from_actual_spend_only() {
+        let january = period("2026-01");
+        let february = period("2026-02");
+        let budgets = [budget(2, january, 10_000), budget(2, february, 10_000)];
+        let spend = [spent(2, january, 4_000)];
+        let projection = [spent(2, january, 1_000), spent(2, february, 2_000)];
+
+        let view = projected(&tree(), &budgets, &spend, &projection, february, true);
+
+        // January kept 6000 because it spent 4000; the rule it did not post never spent the carry.
+        assert_eq!(line(&view, 2).carry_minor, 6_000);
+        assert_eq!(line(&view, 2).committed_minor, 2_000);
+        assert_eq!(line(&view, 2).remaining_minor, Some(14_000));
     }
 }

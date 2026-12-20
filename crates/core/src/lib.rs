@@ -14,6 +14,7 @@ pub mod merchants;
 pub(crate) mod name;
 pub mod onboarding;
 pub mod ports;
+pub mod scheduled;
 pub mod secret;
 pub mod spend;
 pub mod transactions;

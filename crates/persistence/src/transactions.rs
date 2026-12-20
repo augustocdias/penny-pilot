@@ -4,13 +4,15 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, NaiveDate};
+use chrono::NaiveDate;
 use laravel::db::{self, col, values};
 use penny_pilot_core::Violation;
 use penny_pilot_core::transactions::{
     NewTransaction, SourceFields, SplitLine, Transaction, TransactionType, validate_amount,
     validate_splits,
 };
+
+use crate::{day_from_unix, day_to_unix};
 
 /// The columns every read names, in the order [`stored`] decodes them.
 const COLUMNS: [&str; 8] = [
@@ -85,8 +87,8 @@ impl Transactions {
         let rows = db::table("transaction")
             .select(COLUMNS)
             .filter(col("deleted_at").is_null())
-            .filter(col("occurred_at").ge(occurred_at(from)))
-            .filter(col("occurred_at").lt(occurred_at(to)))
+            .filter(col("occurred_at").ge(day_to_unix(from)))
+            .filter(col("occurred_at").lt(day_to_unix(to)))
             .order_by("occurred_at")
             .order_by("id")
             .get::<Stored>()
@@ -120,7 +122,7 @@ impl Transactions {
                     values! {
                         transaction_type: transaction.transaction_type.as_str(),
                         amount_minor: transaction.amount_minor,
-                        occurred_at: occurred_at(transaction.occurred_at),
+                        occurred_at: day_to_unix(transaction.occurred_at),
                         account_id: transaction.account_id,
                         category_id: transaction.category_id,
                         note: transaction.note.clone(),
@@ -151,7 +153,7 @@ impl Transactions {
                 .update(values! {
                     transaction_type: transaction.transaction_type.as_str(),
                     amount_minor: transaction.amount_minor,
-                    occurred_at: occurred_at(transaction.occurred_at),
+                    occurred_at: day_to_unix(transaction.occurred_at),
                     account_id: transaction.account_id,
                     category_id: transaction.category_id,
                     note: transaction.note.clone(),
@@ -339,7 +341,7 @@ fn stored(
         id,
         transaction_type: TransactionType::parse(&transaction_type)?,
         amount_minor,
-        occurred_at: date(occurred_at)?,
+        occurred_at: day_from_unix(occurred_at)?,
         account_id,
         category_id,
         note,
@@ -347,24 +349,4 @@ fn stored(
         splits,
         source,
     })
-}
-
-/// A date is stored as the Unix timestamp of its UTC midnight, so the index compares integers
-/// (spec #25); the API always sees `YYYY-MM-DD`.
-pub(crate) fn occurred_at(date: NaiveDate) -> i64 {
-    date.and_hms_opt(0, 0, 0)
-        .expect("every date has a midnight")
-        .and_utc()
-        .timestamp()
-}
-
-pub(crate) fn date(seconds: i64) -> std::result::Result<NaiveDate, Violation> {
-    DateTime::<chrono::Utc>::from_timestamp(seconds, 0)
-        .map(|at| at.date_naive())
-        .ok_or_else(|| {
-            Violation::new(
-                "occurred_at",
-                format!("`{seconds}` is not a Unix timestamp."),
-            )
-        })
 }

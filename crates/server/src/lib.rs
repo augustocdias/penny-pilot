@@ -14,6 +14,7 @@ pub mod insights;
 pub mod merchants;
 pub mod onboarding;
 pub mod routes;
+pub mod scheduled;
 pub mod transactions;
 pub mod transfers;
 pub mod webhooks;

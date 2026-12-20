@@ -10,8 +10,7 @@ use laravel_currency::Currency;
 use penny_pilot_core::Violation;
 use penny_pilot_core::insights::Insight;
 
-use crate::budgets::read_currency;
-use crate::error::ApiError;
+use crate::error::{ApiError, read_currency};
 
 /// The currency the amounts are in, the day the week ends on and whether a target keeps the surplus
 /// of earlier months. The currency is required: a week across currencies would add amounts that

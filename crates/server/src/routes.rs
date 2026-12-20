@@ -14,6 +14,7 @@ use crate::config;
 use crate::insights;
 use crate::merchants;
 use crate::onboarding;
+use crate::scheduled;
 use crate::transactions;
 use crate::transfers;
 use crate::webhooks;
@@ -50,6 +51,12 @@ pub fn api(route: &mut Router) {
     route.put("/transactions/{id}", transactions::update);
 
     route.get("/insights/weekly", insights::weekly);
+
+    route.get("/scheduled-transactions", scheduled::index);
+    route.get("/scheduled-transactions/upcoming", scheduled::upcoming);
+    route.get("/scheduled-transactions/{id}", scheduled::show);
+    route.post("/scheduled-transactions", scheduled::store);
+    route.delete("/scheduled-transactions/{id}", scheduled::destroy);
 
     route.get("/budgets", budgets::index);
     route.put("/budgets", budgets::store);

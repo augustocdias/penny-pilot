@@ -7,12 +7,14 @@ use laravel_currency::Currency;
 use penny_pilot_core::Violation;
 use penny_pilot_core::accounts::Account;
 use penny_pilot_core::budgets::{self, Budget, BudgetView, NewBudget, Period, Spend};
+use penny_pilot_core::scheduled::{self, Rule};
 use penny_pilot_core::spend::expenses;
 use penny_pilot_core::transactions::Transaction;
 use penny_pilot_persistence::accounts::Accounts;
 use penny_pilot_persistence::budgets::Budgets;
 use penny_pilot_persistence::categories::Categories;
 use penny_pilot_persistence::config::RuntimeConfigs;
+use penny_pilot_persistence::scheduled::ScheduledTransactions;
 use penny_pilot_persistence::transactions::Transactions;
 
 use crate::error::{ApiError, atomically, refuse};
@@ -76,8 +78,9 @@ pub async fn save(budget: NewBudget) -> Result<Budget, ApiError> {
     Ok(budget.into_budget())
 }
 
-/// The targets of one month in one currency, with the spend that month recorded and, when the
-/// stored toggle asks for it, the surplus earlier months left over.
+/// The targets of one month in one currency, with the spend that month recorded, what the
+/// scheduled rules project for it, and, when the stored toggle asks for it, the surplus earlier
+/// months left over.
 pub async fn view(period: Period, currency: Currency) -> Result<BudgetView, ApiError> {
     let rollover = RuntimeConfigs.get().await?.budget_rollover;
     let categories = Categories.list().await?;
@@ -101,9 +104,36 @@ pub async fn view(period: Period, currency: Currency) -> Result<BudgetView, ApiE
         .await?;
     let accounts = Accounts.list().await?;
     let spend = spend(&transactions, &accounts, currency);
+    let projected = projected(period, currency).await?;
 
-    budgets::view(&categories, &budgets, &spend, period, currency, rollover)
-        .map_err(ApiError::invalid)
+    budgets::view(
+        &categories,
+        &budgets,
+        &spend,
+        &projected,
+        period,
+        currency,
+        rollover,
+    )
+    .map_err(ApiError::invalid)
+}
+
+/// What the scheduled rules project for `period` in `currency`, one total per category: an
+/// occurrence spends on the category its rule names. Nothing is stored; a rule only commits.
+async fn projected(period: Period, currency: Currency) -> Result<Vec<Spend>, ApiError> {
+    let rules: Vec<Rule> = ScheduledTransactions.list().await?;
+    let occurrences = scheduled::upcoming(&rules, period.first_day(), period.last_day())
+        .map_err(ApiError::invalid)?;
+
+    Ok(occurrences
+        .into_iter()
+        .filter(|occurrence| occurrence.currency == currency)
+        .map(|occurrence| Spend {
+            category_id: occurrence.category_id,
+            period: Period::of(occurrence.due_on),
+            amount_minor: occurrence.amount_minor,
+        })
+        .collect())
 }
 
 pub async fn remove(period: Period, category_id: i64) -> Result<(), ApiError> {

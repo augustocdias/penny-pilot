@@ -111,7 +111,7 @@ fn top_categories(
     currency: Currency,
 ) -> Result<Vec<TopCategory>, Violation> {
     let lines = by_category(spend, from, to, period);
-    let view = budgets::view(categories, &[], &lines, period, currency, false)?;
+    let view = budgets::view(categories, &[], &lines, &[], period, currency, false)?;
 
     let mut top_categories: Vec<TopCategory> = view
         .lines
@@ -147,7 +147,7 @@ fn over_budget(
     rollover: bool,
 ) -> Result<Vec<OverBudget>, Violation> {
     let month = by_category_in(spend, period);
-    let view = budgets::view(categories, budgets, &month, period, currency, rollover)?;
+    let view = budgets::view(categories, budgets, &month, &[], period, currency, rollover)?;
 
     let mut over_budget: Vec<OverBudget> = view
         .lines

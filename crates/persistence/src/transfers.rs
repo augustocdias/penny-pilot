@@ -10,7 +10,8 @@ use penny_pilot_core::transactions::{Transaction, TransactionType};
 use penny_pilot_core::transfers::{NewTransfer, Side, Transfer};
 use penny_pilot_core::{Result, Violation};
 
-use crate::transactions::{Transactions, date, occurred_at};
+use crate::transactions::Transactions;
+use crate::{day_from_unix, day_to_unix};
 
 /// The columns every read names, in the order [`stored`] decodes them.
 const COLUMNS: [&str; 10] = [
@@ -86,7 +87,7 @@ impl Transfers {
             let id = db::table("transfer")
                 .insert_get_id(
                     values! {
-                        occurred_at: occurred_at(transfer.occurred_at),
+                        occurred_at: day_to_unix(transfer.occurred_at),
                         source_account_id: transfer.source_account_id,
                         dest_account_id: transfer.dest_account_id,
                         source_amount_minor: transfer.source_amount_minor,
@@ -110,7 +111,7 @@ impl Transfers {
                         values! {
                             transaction_type: TransactionType::Transfer.as_str(),
                             amount_minor: leg.amount_minor,
-                            occurred_at: occurred_at(transfer.occurred_at),
+                            occurred_at: day_to_unix(transfer.occurred_at),
                             account_id: leg.account_id,
                             created_at: db::raw!("CURRENT_TIMESTAMP"),
                             updated_at: db::raw!("CURRENT_TIMESTAMP")
@@ -223,7 +224,7 @@ impl Transfers {
             .filter(col("deleted_at").is_null())
             .filter(col("account_id").eq(account_id))
             .filter(col("amount_minor").eq(amount_minor))
-            .filter(col("occurred_at").eq(occurred_at(day)))
+            .filter(col("occurred_at").eq(day_to_unix(day)))
             .filter(col("transaction_type").ne(side.contradicting_type().as_str()))
             .order_by("id")
             .get::<i64>()
@@ -333,7 +334,7 @@ fn stored(
 
     Ok(Transfer {
         id,
-        occurred_at: date(occurred_at)?,
+        occurred_at: day_from_unix(occurred_at)?,
         source_account_id,
         dest_account_id,
         source_amount_minor,
