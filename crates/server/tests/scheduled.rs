@@ -258,6 +258,7 @@ async fn every_cadence_can_be_created(app: Application) {
 
     assert_eq!(yearly["cadence"], "yearly");
     assert_eq!(yearly["next_date"], "2027-02-28");
+    assert_eq!(yearly["day_of_month"], 28);
     assert_eq!(once["cadence"], "once");
 
     app.assert_database_count("scheduled_tx", 5).await;

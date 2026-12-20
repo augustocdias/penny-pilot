@@ -93,7 +93,7 @@ pub struct NewRule {
     pub interval: i64,
     /// The day a weekly rule repeats on. A monthly, yearly, daily or one-off rule has none.
     pub day_of_week: Option<Weekday>,
-    /// The day a monthly rule keeps, so a short month does not move it for good.
+    /// The day a monthly or yearly rule keeps, so a short month does not move it for good.
     pub day_of_month: Option<u32>,
     /// The first occurrence. It never moves: a rule is never posted, so nothing advances it.
     pub next_date: NaiveDate,
@@ -149,11 +149,11 @@ impl NewRule {
 
                 Ok(self)
             }
-            Cadence::Monthly => {
+            Cadence::Monthly | Cadence::Yearly => {
                 if self.day_of_week.is_some() {
                     return Err(Violation::new(
                         "day_of_week",
-                        "A monthly rule has no day of the week.",
+                        "Only a weekly rule names a day of the week.",
                     ));
                 }
 
@@ -184,7 +184,7 @@ impl NewRule {
                     ..self
                 })
             }
-            Cadence::Daily | Cadence::Yearly | Cadence::Once => {
+            Cadence::Daily | Cadence::Once => {
                 if self.day_of_week.is_some() {
                     return Err(Violation::new(
                         "day_of_week",
@@ -195,7 +195,7 @@ impl NewRule {
                 if self.day_of_month.is_some() {
                     return Err(Violation::new(
                         "day_of_month",
-                        "Only a monthly rule keeps a day of the month.",
+                        "Only a monthly or yearly rule keeps a day of the month.",
                     ));
                 }
 
@@ -355,6 +355,16 @@ impl Rule {
     /// The first occurrence on or after `from`, or none when the rule has ended before it.
     fn first_on_or_after(&self, from: NaiveDate) -> Result<Option<NaiveDate>, Violation> {
         let mut date = self.next_date;
+
+        // A daily or weekly rule jumps the whole intervals behind `from` in one step, so a range
+        // centuries after the next date costs nothing.
+        if date < from
+            && let Some(step) = day_step(self.cadence, self.interval)
+            && let Some(landed) = add_days(date, (from - date).num_days() / step * step)
+        {
+            date = landed;
+        }
+
         while date < from {
             let Some(next) = self.following(date)? else {
                 return Ok(None);
@@ -369,21 +379,28 @@ impl Rule {
     fn following(&self, from: NaiveDate) -> Result<Option<NaiveDate>, Violation> {
         let next = match self.cadence {
             Cadence::Once => return Ok(None),
-            Cadence::Daily => add_days(from, self.interval),
-            Cadence::Weekly => self
-                .interval
-                .checked_mul(7)
-                .and_then(|days| add_days(from, days)),
+            Cadence::Daily | Cadence::Weekly => {
+                day_step(self.cadence, self.interval).and_then(|days| add_days(from, days))
+            }
             Cadence::Monthly => add_months(from, self.interval, self.day_of_month),
-            // A yearly rule keeps the day of its next date, so 29 February lands on the 28th in
-            // a common year and returns to the 29th in a leap one.
+            // A yearly rule keeps its anchor too, so 29 February lands on the 28th of a common
+            // year and returns to the 29th in a leap one.
             Cadence::Yearly => self
                 .interval
                 .checked_mul(12)
-                .and_then(|months| add_months(from, months, Some(self.next_date.day()))),
+                .and_then(|months| add_months(from, months, self.day_of_month)),
         };
 
         next.map(Some).ok_or_else(too_far)
+    }
+}
+
+/// How many days one step of a daily or weekly rule spans; no other cadence steps by days.
+fn day_step(cadence: Cadence, interval: i64) -> Option<i64> {
+    match cadence {
+        Cadence::Daily => Some(interval),
+        Cadence::Weekly => interval.checked_mul(7),
+        Cadence::Monthly | Cadence::Yearly | Cadence::Once => None,
     }
 }
 
@@ -586,8 +603,8 @@ mod tests {
     }
 
     #[test]
-    fn a_daily_yearly_or_once_rule_carries_no_day_anchor() {
-        for cadence in [Cadence::Daily, Cadence::Yearly, Cadence::Once] {
+    fn a_daily_or_once_rule_carries_no_day_anchor() {
+        for cadence in [Cadence::Daily, Cadence::Once] {
             let with_weekday = NewRule {
                 day_of_week: Some(Weekday::Mon),
                 ..rule(cadence, date(2026, 12, 7))
@@ -608,6 +625,24 @@ mod tests {
                 "a {cadence:?} rule has no day of the month"
             );
         }
+    }
+
+    #[test]
+    fn a_yearly_rule_names_no_weekday_and_may_keep_a_day_of_the_month() {
+        let with_weekday = NewRule {
+            day_of_week: Some(Weekday::Mon),
+            ..rule(Cadence::Yearly, date(2028, 2, 29))
+        };
+        let kept = NewRule {
+            day_of_month: Some(29),
+            ..rule(Cadence::Yearly, date(2029, 2, 28))
+        };
+
+        assert_eq!(with_weekday.validate().unwrap_err().field, "day_of_week");
+        assert_eq!(
+            kept.validate().expect("a clamped yearly rule").day_of_month,
+            Some(29)
+        );
     }
 
     #[test]
@@ -665,7 +700,7 @@ mod tests {
 
     #[test]
     fn a_yearly_rule_on_a_leap_day_lands_on_the_28th_of_a_common_year() {
-        let yearly = stored(Cadence::Yearly, 1, None, date(2028, 2, 29));
+        let yearly = stored(Cadence::Yearly, 1, Some(29), date(2028, 2, 29));
 
         let occurrences =
             upcoming(&[yearly], date(2028, 2, 29), date(2032, 12, 31)).expect("a list");
@@ -701,6 +736,31 @@ mod tests {
             upcoming(&[monthly], date(2026, 12, 1), date(2026, 12, 31)).expect("a list");
 
         assert!(occurrences.is_empty());
+    }
+
+    #[test]
+    fn a_yearly_rule_keeps_its_anchor_after_advancing_to_a_clamped_date() {
+        let yearly = stored(Cadence::Yearly, 1, Some(29), date(2029, 2, 28));
+
+        let occurrences =
+            upcoming(&[yearly], date(2031, 1, 1), date(2032, 12, 31)).expect("a list");
+
+        assert_eq!(
+            due_dates(&occurrences),
+            [date(2031, 2, 28), date(2032, 2, 29)]
+        );
+    }
+
+    #[test]
+    fn a_daily_rule_reaches_a_range_centuries_ahead() {
+        let daily = stored(Cadence::Daily, 1, None, date(2000, 1, 1));
+
+        let occurrences = upcoming(&[daily], date(2400, 1, 1), date(2400, 1, 2)).expect("a list");
+
+        assert_eq!(
+            due_dates(&occurrences),
+            [date(2400, 1, 1), date(2400, 1, 2)]
+        );
     }
 
     #[test]
