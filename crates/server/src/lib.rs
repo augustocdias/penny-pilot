@@ -12,6 +12,7 @@ pub mod merchants;
 pub mod onboarding;
 pub mod routes;
 pub mod transactions;
+pub mod transfers;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 

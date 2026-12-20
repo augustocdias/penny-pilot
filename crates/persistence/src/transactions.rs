@@ -95,6 +95,24 @@ impl Transactions {
         self.assemble(rows).await
     }
 
+    /// The live transactions among `ids`, with their children, in one pass. A transfer reads
+    /// its two legs through this, so a list of transfers stays a handful of queries.
+    pub async fn find_many(&self, ids: &[i64]) -> laravel::Result<Vec<Transaction>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let rows = db::table("transaction")
+            .select(COLUMNS)
+            .filter(col("deleted_at").is_null())
+            .filter(col("id").is_in(ids.to_vec()))
+            .order_by("id")
+            .get::<Stored>()
+            .await?;
+
+        self.assemble(rows).await
+    }
+
     pub async fn create(&self, transaction: &NewTransaction) -> laravel::Result<Transaction> {
         let id = db::transaction(async |_| {
             let id = db::table("transaction")
@@ -314,14 +332,14 @@ fn stored(
 
 /// A date is stored as the Unix timestamp of its UTC midnight, so the index compares integers
 /// (spec #25); the API always sees `YYYY-MM-DD`.
-fn occurred_at(date: NaiveDate) -> i64 {
+pub(crate) fn occurred_at(date: NaiveDate) -> i64 {
     date.and_hms_opt(0, 0, 0)
         .expect("every date has a midnight")
         .and_utc()
         .timestamp()
 }
 
-fn date(seconds: i64) -> std::result::Result<NaiveDate, Violation> {
+pub(crate) fn date(seconds: i64) -> std::result::Result<NaiveDate, Violation> {
     DateTime::<chrono::Utc>::from_timestamp(seconds, 0)
         .map(|at| at.date_naive())
         .ok_or_else(|| {

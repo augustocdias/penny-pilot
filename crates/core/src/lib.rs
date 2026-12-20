@@ -12,6 +12,7 @@ pub mod onboarding;
 pub mod ports;
 pub mod secret;
 pub mod transactions;
+pub mod transfers;
 
 pub use actor::Actor;
 pub use secret::Secret;

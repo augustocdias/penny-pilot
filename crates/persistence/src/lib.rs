@@ -11,6 +11,7 @@ pub mod budgets;
 pub mod categories;
 pub mod merchants;
 pub mod transactions;
+pub mod transfers;
 
 /// The pragmas every connection opens with: WAL so reads continue during a write, a 5 s
 /// busy timeout, and `synchronous=FULL` so a crash loses no committed transaction.

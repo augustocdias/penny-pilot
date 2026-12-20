@@ -12,6 +12,7 @@ use crate::categories;
 use crate::merchants;
 use crate::onboarding;
 use crate::transactions;
+use crate::transfers;
 
 pub fn api(route: &mut Router) {
     route.get("/accounts", accounts::index);
@@ -52,6 +53,11 @@ pub fn api(route: &mut Router) {
     route.get("/onboarding", onboarding::show);
     route.post("/onboarding/provider", onboarding::provider);
     route.post("/onboarding/backup", onboarding::backup);
+
+    route.get("/transfers", transfers::index);
+    route.get("/transfers/{id}", transfers::show);
+    route.post("/transfers", transfers::store);
+    route.post("/transfers/{id}/fill", transfers::fill);
 
     // The auth seam guards the whole `api` group; discovery is exempt because a client reads
     // the mode before it holds any credential (ADR-0009).
