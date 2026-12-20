@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use laravel::Application;
 use laravel::testing::prelude::*;
-use penny_pilot_adapters::fake::FakeSecretStore;
 use penny_pilot_adapters::model::Models;
 use penny_pilot_core::ports::SecretStore;
 use penny_pilot_server::bootstrap::{AppConfig, configure_with};
+use penny_pilot_test_support::FakeSecretStore;
 
 const CONFIG: &str = r#"
 [app]
