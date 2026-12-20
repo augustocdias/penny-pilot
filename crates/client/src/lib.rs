@@ -1,13 +1,24 @@
 //! Typed HTTP client for the Penny Pilot API (reqwest, ADR-0013). The desktop shell is its
 //! only consumer, so it depends on `api` and never on `server` (ADR-0004).
 
+use std::time::Duration;
+
 use penny_pilot_api::Discovery;
 use reqwest::Url;
+use reqwest::header::HeaderValue;
+
+/// A server that never answers must not hold the desktop: the window opens in seconds.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("`{0}` is not a server URL")]
     Url(String),
+    #[error("the stored token is not a valid HTTP header value")]
+    Token,
+    #[error("the request to `{0}` timed out after {1:?}")]
+    Timeout(String, Duration),
     #[error("the request failed: {0}")]
     Transport(#[from] reqwest::Error),
     #[error("the server answered {0}")]
@@ -25,7 +36,8 @@ pub struct Client {
 
 impl Client {
     /// A client for the server at `server_url`, sending `token` as a bearer on every call
-    /// when it has one (ADR-0009).
+    /// when it has one (ADR-0009). A pasted token often carries surrounding whitespace; a
+    /// token that cannot be an HTTP header value is refused here, before any request.
     pub fn new(server_url: &str, token: Option<String>) -> Result<Self> {
         let mut base = Url::parse(server_url).map_err(|_| Error::Url(server_url.to_owned()))?;
         // `Url::join` replaces the last segment unless the base path ends in a slash.
@@ -33,8 +45,18 @@ impl Client {
             base.set_path(&format!("{}/", base.path()));
         }
 
+        let token = token
+            .map(|token| token.trim().to_owned())
+            .filter(|token| !token.is_empty());
+        if let Some(token) = &token {
+            HeaderValue::from_str(token).map_err(|_| Error::Token)?;
+        }
+
         Ok(Self {
-            http: reqwest::blocking::Client::new(),
+            http: reqwest::blocking::Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .timeout(REQUEST_TIMEOUT)
+                .build()?,
             base,
             token,
         })
@@ -47,12 +69,19 @@ impl Client {
             .base
             .join("api/discovery")
             .map_err(|_| Error::Url(self.base.to_string()))?;
-        let mut request = self.http.get(url);
+        let mut request = self.http.get(url.clone());
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
 
-        let response = request.send()?;
+        // reqwest prints a timeout as "error sending request", which names no cause.
+        let response = request.send().map_err(|error| {
+            if error.is_timeout() {
+                Error::Timeout(url.to_string(), REQUEST_TIMEOUT)
+            } else {
+                Error::Transport(error)
+            }
+        })?;
         let status = response.status();
         if !status.is_success() {
             return Err(Error::Status(status.as_u16()));
