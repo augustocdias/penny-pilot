@@ -14,7 +14,8 @@ use crate::error::{ApiError, read_currency};
 
 /// The currency the amounts are in, the day the week ends on and whether a target keeps the surplus
 /// of earlier months. The currency is required: a week across currencies would add amounts that
-/// never add up (ADR-0012). The other two default to today and to no carry, like the budget view.
+/// never add up (ADR-0012). The other two default to today and to no carry, and the toggle is asked
+/// per request here while `/budgets` reads the stored setting.
 #[laravel::query]
 pub struct InsightQuery {
     pub currency: Option<String>,

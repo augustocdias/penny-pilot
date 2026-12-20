@@ -290,3 +290,46 @@ async fn a_carried_surplus_decides_whether_the_target_is_flagged(app: Applicatio
     let carried = insight(&app, "currency=EUR&as_of=2026-12-20&rollover=true").await;
     assert_eq!(carried["over_budget"], json!([]));
 }
+
+#[laravel::test(app = boot)]
+async fn a_target_from_months_back_carries_what_those_months_spent(app: Application) {
+    let food = category(&app, "Food").await;
+    let groceries = child(&app, "Groceries", food).await;
+    let euros = account(&app, "EUR").await;
+
+    for month in ["2026-09", "2026-10", "2026-11", "2026-12"] {
+        set(&app, groceries, month, 10_000).await;
+    }
+    // September, October and November each went 5000 past what they were given.
+    for day in ["2026-09-10", "2026-10-10", "2026-11-10"] {
+        expense(&app, euros, 15_000, day, Some(groceries)).await;
+    }
+    expense(&app, euros, 12_000, "2026-12-05", Some(groceries)).await;
+
+    let week = insight(&app, "currency=EUR&as_of=2026-12-20&rollover=true").await;
+
+    // Those months left nothing to carry, so December's own 2000 over its target stands.
+    assert_eq!(
+        week["over_budget"],
+        json!([
+            { "category_id": food, "name": "Food", "budget_minor": 10_000, "spent_minor": 12_000 },
+            { "category_id": groceries, "name": "Groceries", "budget_minor": 10_000, "spent_minor": 12_000 }
+        ])
+    );
+}
+
+#[laravel::test(app = boot)]
+async fn a_rollover_read_still_reaches_the_month_it_compares_with(app: Application) {
+    let transport = category(&app, "Transport").await;
+    let euros = account(&app, "EUR").await;
+
+    // The only target is this month's, so the rollover read has nothing older to start from and
+    // must still cover November for the comparison to see what it spent.
+    set(&app, transport, "2026-12", 10_000).await;
+    expense(&app, euros, 4_000, "2026-11-10", Some(transport)).await;
+
+    let week = insight(&app, "currency=EUR&as_of=2026-12-20&rollover=true").await;
+
+    assert_eq!(week["month"]["previous_spent_minor"], 4_000);
+    assert_eq!(week["over_budget"], json!([]));
+}

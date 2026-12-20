@@ -68,9 +68,9 @@ pub struct Insight {
 }
 
 /// Totals the week ending on `as_of`. `categories` are the live ones, `budgets` the targets stored
-/// for `currency` and `spend` the expenses the caller read for those days, so this call reads
-/// nothing else. `rollover` decides whether a target keeps the surplus of earlier months, exactly as
-/// the budget view is asked for it.
+/// for `currency` and `spend` the expenses the caller read, reaching back to the first target when
+/// `rollover` is on, so this call reads nothing else. `rollover` decides whether a target keeps the
+/// surplus of earlier months, as the budget view is asked for it.
 pub fn weekly(
     categories: &[Category],
     budgets: &[Budget],
@@ -136,8 +136,9 @@ fn top_categories(
 }
 
 /// The targets `period` has gone past, read from the budget view so a parent total and its rollover
-/// rules answer exactly as the budget endpoint answers them. A parent can be flagged beside its
-/// children when what they spent together went past what they were given together.
+/// rules answer as that view answers them, except that only recorded spend through `as_of` counts:
+/// neither a scheduled projection nor a row dated later in the month is in the flag. A parent can
+/// be flagged beside its children when what they spent together went past what they were given.
 fn over_budget(
     categories: &[Category],
     budgets: &[Budget],
@@ -146,7 +147,7 @@ fn over_budget(
     currency: Currency,
     rollover: bool,
 ) -> Result<Vec<OverBudget>, Violation> {
-    let month = by_category_in(spend, period);
+    let month = by_category_per_month(spend, period);
     let view = budgets::view(categories, budgets, &month, &[], period, currency, rollover)?;
 
     let mut over_budget: Vec<OverBudget> = view
@@ -202,7 +203,8 @@ fn month_spend(spend: &[DaySpend], as_of: NaiveDate) -> MonthSpend {
     }
 }
 
-/// The window's spend as the budget view reads it: one amount per category it classified.
+/// The window's spend as the budget view reads it: one amount per category it classified, all
+/// counted in `period` so a week reaching into the month before still ranks as this month's money.
 fn by_category(spend: &[DaySpend], from: NaiveDate, to: NaiveDate, period: Period) -> Vec<Spend> {
     spend
         .iter()
@@ -211,12 +213,19 @@ fn by_category(spend: &[DaySpend], from: NaiveDate, to: NaiveDate, period: Perio
         .collect()
 }
 
-/// The spend of `period` as the budget view reads it, so only that month's days count.
-fn by_category_in(spend: &[DaySpend], period: Period) -> Vec<Spend> {
+/// The spend of every month up to `period`, each line kept in the month its own day falls in, so
+/// the carry walk sees what those months spent rather than zero.
+fn by_category_per_month(spend: &[DaySpend], period: Period) -> Vec<Spend> {
     spend
         .iter()
-        .filter(|line| Period::of(line.day) == period)
-        .filter_map(|line| category_spend(line, period))
+        .filter_map(|line| {
+            let month = Period::of(line.day);
+            if month > period {
+                return None;
+            }
+
+            category_spend(line, month)
+        })
         .collect()
 }
 
@@ -461,6 +470,37 @@ mod tests {
             ]
         );
         assert_eq!(flagged(&with_carry), []);
+    }
+
+    #[test]
+    fn the_carry_reads_what_each_earlier_month_spent() {
+        let as_of = day("2026-12-20");
+        let budgets = [
+            budget(2, "2026-09", 10_000),
+            budget(2, "2026-10", 10_000),
+            budget(2, "2026-11", 10_000),
+            budget(2, "2026-12", 10_000),
+        ];
+        // September, October and November each went 5000 past what they were given.
+        let spend = [
+            spent(Some(2), day("2026-09-10"), 15_000),
+            spent(Some(2), day("2026-10-10"), 15_000),
+            spent(Some(2), day("2026-11-10"), 15_000),
+            spent(Some(2), day("2026-12-05"), 12_000),
+        ];
+
+        let insight = with_budgets(&budgets, &spend, as_of, true);
+
+        // No earlier month left a surplus, so December's own 2000 over its target stands.
+        let flagged: Vec<(&str, i64, i64)> = insight
+            .over_budget
+            .iter()
+            .map(|line| (line.name.as_str(), line.budget_minor, line.spent_minor))
+            .collect();
+        assert_eq!(
+            flagged,
+            [("Food", 10_000, 12_000), ("Groceries", 10_000, 12_000)]
+        );
     }
 
     #[test]

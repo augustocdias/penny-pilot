@@ -26,9 +26,13 @@ pub async fn weekly(
     let budgets = Budgets.list(currency.code()).await?;
     let accounts = Accounts.list().await?;
 
-    // The trailing week reaches back into the month before, and the month it is compared with
-    // starts there too, so the read starts at that month's first day.
-    let from = Period::of(as_of).previous().first_day();
+    // A rollover view reads every month back to the first target stored, as the budget view does,
+    // and the trailing week plus the month it is compared with still reach into the month before.
+    let month_before = Period::of(as_of).previous().first_day();
+    let from = match budgets.iter().map(|budget| budget.period).min() {
+        Some(first) if rollover => first.first_day().min(month_before),
+        _ => month_before,
+    };
     let until = as_of
         .checked_add_days(Days::new(1))
         .unwrap_or(NaiveDate::MAX);
