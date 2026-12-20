@@ -5,6 +5,7 @@
 //! `laravel::errors::Status`, so a field error keeps the keyed `errors` payload a 422 needs.
 
 use laravel::validation::InvalidInput;
+use penny_pilot_core::Violation;
 
 /// A use-case failure at the transport boundary.
 #[derive(Debug)]
@@ -15,6 +16,13 @@ pub enum ApiError {
     Missing,
     /// The database could not be reached or the write failed; the transport answers 500.
     Database(laravel::Error),
+}
+
+impl ApiError {
+    /// A request field that breaks a rule, keyed so the transport answers 422 with that field.
+    pub fn invalid(violation: Violation) -> Self {
+        Self::Invalid(InvalidInput::new().with(violation.field, violation.message))
+    }
 }
 
 impl From<laravel::Error> for ApiError {
@@ -31,4 +39,26 @@ impl From<ApiError> for laravel::Error {
             ApiError::Database(error) => error,
         }
     }
+}
+
+/// Runs `work` in one write transaction and returns the domain failure it carried out, so a rule
+/// checked before a write cannot be broken by another writer in between.
+///
+/// A transaction only rolls back on a [`laravel::Error`], so [`refuse`] stores the failure and
+/// returns a sentinel whose status never reaches the client.
+pub(crate) async fn atomically<T>(
+    work: impl AsyncFnOnce(&mut Option<ApiError>) -> laravel::Result<T>,
+) -> Result<T, ApiError> {
+    let mut failure = None;
+    let outcome = laravel::db::transaction(async |_| work(&mut failure).await).await;
+
+    match failure {
+        Some(error) => Err(error),
+        None => outcome.map_err(ApiError::from),
+    }
+}
+
+pub(crate) fn refuse(failure: &mut Option<ApiError>, error: ApiError) -> laravel::Error {
+    *failure = Some(error);
+    laravel::abort(422)
 }

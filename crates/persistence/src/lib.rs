@@ -7,6 +7,7 @@
 use std::path::Path;
 
 pub mod accounts;
+pub mod budgets;
 pub mod categories;
 pub mod transactions;
 

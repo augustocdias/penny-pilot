@@ -5,7 +5,7 @@ use laravel::validation::InvalidInput;
 use penny_pilot_core::categories::{self, Category};
 use penny_pilot_persistence::categories::Categories;
 
-use crate::error::ApiError;
+use crate::error::{ApiError, atomically, refuse};
 
 pub async fn list() -> laravel::Result<Vec<Category>> {
     Categories.list().await
@@ -75,27 +75,6 @@ pub async fn delete(id: i64) -> Result<(), ApiError> {
         Ok(())
     })
     .await
-}
-
-/// Runs `work` in one write transaction and returns the domain failure it carried out.
-///
-/// A transaction only rolls back on a [`laravel::Error`], so [`refuse`] stores the failure and
-/// returns a sentinel whose status never reaches the client.
-async fn atomically<T>(
-    work: impl AsyncFnOnce(&mut Option<ApiError>) -> laravel::Result<T>,
-) -> Result<T, ApiError> {
-    let mut failure = None;
-    let outcome = laravel::db::transaction(async |_| work(&mut failure).await).await;
-
-    match failure {
-        Some(error) => Err(error),
-        None => outcome.map_err(ApiError::from),
-    }
-}
-
-fn refuse(failure: &mut Option<ApiError>, error: ApiError) -> laravel::Error {
-    *failure = Some(error);
-    laravel::abort(422)
 }
 
 async fn live(id: i64, failure: &mut Option<ApiError>) -> laravel::Result<Category> {

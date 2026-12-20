@@ -5,6 +5,7 @@
 pub mod accounts;
 pub mod actor;
 pub mod backup;
+pub mod budgets;
 pub mod categories;
 pub mod ports;
 pub mod secret;

@@ -7,6 +7,7 @@ use penny_pilot_api::Discovery;
 use crate::accounts;
 use crate::auth;
 use crate::bootstrap::AppConfig;
+use crate::budgets;
 use crate::categories;
 use crate::transactions;
 
@@ -27,6 +28,10 @@ pub fn api(route: &mut Router) {
     route.get("/transactions/{id}", transactions::show);
     route.post("/transactions", transactions::store);
     route.put("/transactions/{id}", transactions::update);
+
+    route.get("/budgets", budgets::index);
+    route.put("/budgets", budgets::store);
+    route.delete("/budgets", budgets::destroy);
 
     // The auth seam guards the whole `api` group; discovery is exempt because a client reads
     // the mode before it holds any credential (ADR-0009).

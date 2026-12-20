@@ -76,6 +76,25 @@ impl Transactions {
         Ok(self.assemble(vec![row]).await?.pop())
     }
 
+    /// Every live transaction dated from `from` up to, but not including, `to`, oldest first.
+    pub async fn between_dates(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> laravel::Result<Vec<Transaction>> {
+        let rows = db::table("transaction")
+            .select(COLUMNS)
+            .filter(col("deleted_at").is_null())
+            .filter(col("occurred_at").ge(occurred_at(from)))
+            .filter(col("occurred_at").lt(occurred_at(to)))
+            .order_by("occurred_at")
+            .order_by("id")
+            .get::<Stored>()
+            .await?;
+
+        self.assemble(rows).await
+    }
+
     pub async fn create(&self, transaction: &NewTransaction) -> laravel::Result<Transaction> {
         let id = db::transaction(async |_| {
             let id = db::table("transaction")
