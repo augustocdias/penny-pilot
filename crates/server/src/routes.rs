@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use penny_pilot_api::Discovery;
 
 use crate::accounts;
+use crate::ask;
 use crate::auth;
 use crate::bootstrap::AppConfig;
 use crate::budgets;
@@ -70,6 +71,8 @@ pub fn api(route: &mut Router) {
     route.get("/webhooks", webhooks::index);
     route.post("/webhooks", webhooks::store);
     route.delete("/webhooks/{id}", webhooks::destroy);
+
+    route.post("/ask", ask::store);
 
     // The auth seam guards the whole `api` group; discovery is exempt because a client reads
     // the mode before it holds any credential (ADR-0009).

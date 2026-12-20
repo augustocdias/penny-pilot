@@ -18,3 +18,6 @@ regex.workspace = true
 # driver-row match has no arms under rustc 1.99 (E0004). Naming the same 0.3.0 here with the
 # SQLite driver unifies the feature so the crate compiles.
 laravel-rust-0-3 = { version = "=0.3.0", package = "laravel-rust", default-features = false, features = ["database-sqlite"] }
+
+[dev-dependencies]
+serde_json.workspace = true

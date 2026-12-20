@@ -4,6 +4,9 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use chrono::NaiveDate;
+
+use crate::ask::Query;
 use crate::{Error, Result, Secret};
 
 /// A boxed future, so a port needs no async-trait dependency.
@@ -24,6 +27,10 @@ pub trait ModelProvider: Send + Sync + 'static {
     /// Classify a canonical merchant name.
     fn classify(&self, merchant: &str) -> BoxFuture<'_, Result<Suggestion>>;
 
+    /// Write the query behind a plain-language question, which the app answers from its own
+    /// data (ADR-0003). `today` is what "last month" counts back from.
+    fn interpret(&self, question: &str, today: NaiveDate) -> BoxFuture<'_, Result<Query>>;
+
     /// Answer a plain-language question about the user's own budget data.
     fn answer(&self, question: &str) -> BoxFuture<'_, Result<String>>;
 }
@@ -43,6 +50,10 @@ impl ModelProvider for NotConfigured {
     }
 
     fn classify(&self, _merchant: &str) -> BoxFuture<'_, Result<Suggestion>> {
+        Box::pin(async { Err(Error::ModelNotConfigured) })
+    }
+
+    fn interpret(&self, _question: &str, _today: NaiveDate) -> BoxFuture<'_, Result<Query>> {
         Box::pin(async { Err(Error::ModelNotConfigured) })
     }
 

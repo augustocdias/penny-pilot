@@ -16,6 +16,8 @@ pub enum ApiError {
     Missing,
     /// The database could not be reached or the write failed; the transport answers 500.
     Database(laravel::Error),
+    /// The reasoning model could not answer: no model is configured, or its reply broke a rule.
+    Model(penny_pilot_core::Error),
 }
 
 impl ApiError {
@@ -37,6 +39,10 @@ impl From<ApiError> for laravel::Error {
             ApiError::Invalid(input) => input.into(),
             ApiError::Missing => laravel::abort(404),
             ApiError::Database(error) => error,
+            ApiError::Model(penny_pilot_core::Error::ModelNotConfigured) => {
+                laravel::abort_with(503, "No reasoning model is configured.")
+            }
+            ApiError::Model(error) => laravel::abort_with(502, error.to_string()),
         }
     }
 }

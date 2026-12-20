@@ -7,9 +7,11 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread::JoinHandle;
 
+use chrono::NaiveDate;
 use penny_pilot_adapters::model::{ModelSettings, Models, Provider};
 use penny_pilot_core::Error;
 use penny_pilot_core::Secret;
+use penny_pilot_core::ask::Kind;
 use serde_json::{Value, json};
 
 /// One request as the stub server received it.
@@ -119,10 +121,22 @@ async fn no_configured_model_never_reaches_the_provider() {
         models.reasoning().answer("How much did I spend?").await,
         Err(Error::ModelNotConfigured)
     ));
+    assert!(matches!(
+        models
+            .reasoning()
+            .interpret("How much did I spend?", today())
+            .await,
+        Err(Error::ModelNotConfigured)
+    ));
     assert!(
         listener.accept().is_err(),
         "no adapter may call out without a configured model"
     );
+}
+
+/// The day the tests ask their questions on.
+fn today() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 12, 20).expect("a date")
 }
 
 #[test]
@@ -283,6 +297,71 @@ async fn every_provider_answers_the_reasoning_role() {
 
         assert_eq!(answer, "You spent 10.00 EUR.", "{}", provider.as_str());
         assert_eq!(server.join().expect("the stub server").body["model"], "m");
+    }
+}
+
+#[tokio::test]
+async fn every_provider_writes_the_question_as_a_query() {
+    let replies = [
+        (
+            Provider::Openai,
+            Kind::Spend,
+            r#"{"choices":[{"message":{"content":"{\"kind\":\"spend\",\"from\":\"2026-01\",\"to\":\"2026-03\",\"category_id\":null}"}}]}"#,
+        ),
+        (
+            Provider::Anthropic,
+            Kind::Forecast,
+            r#"{"content":[{"type":"text","text":"{\"kind\":\"forecast\",\"from\":\"2026-01\",\"to\":\"2026-03\",\"category_id\":null}"}]}"#,
+        ),
+        (
+            Provider::Ollama,
+            Kind::ByCategory,
+            r#"{"message":{"content":"{\"kind\":\"by_category\",\"from\":\"2026-01\",\"to\":\"2026-01\",\"category_id\":2}"}}"#,
+        ),
+    ];
+
+    for (provider, kind, reply) in replies {
+        let (endpoint, server) = stub("200 OK", reply);
+        let models = Models::from_settings(&settings(provider, &endpoint, Some("m")), Some(&key()));
+        let query = models
+            .reasoning()
+            .interpret("how much did I spend?", today())
+            .await
+            .expect("the query");
+
+        assert_eq!(query.kind, kind, "{}", provider.as_str());
+
+        let request = server.join().expect("the stub server");
+        assert_eq!(request.body["model"], "m", "{}", provider.as_str());
+
+        match provider {
+            Provider::Openai => {
+                let format = &request.body["response_format"];
+                assert_eq!(format["type"], "json_schema");
+                assert_eq!(format["json_schema"]["name"], "query");
+                assert_eq!(
+                    format["json_schema"]["schema"]["required"],
+                    json!(["kind", "from", "to", "category_id"])
+                );
+            }
+            Provider::Anthropic => {
+                let format = &request.body["output_config"]["format"];
+                assert_eq!(format["type"], "json_schema");
+                assert_eq!(
+                    format["schema"]["properties"]["kind"]["enum"],
+                    json!(["spend", "by_category", "month_over_month", "forecast"])
+                );
+            }
+            Provider::Ollama => assert_eq!(request.body["format"], "json"),
+            Provider::None => unreachable!("a provider named none is never built"),
+        }
+
+        assert!(
+            request.body.to_string().contains("2026-12-20"),
+            "{} asks against the day it was given: {}",
+            provider.as_str(),
+            request.body
+        );
     }
 }
 

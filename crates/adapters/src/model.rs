@@ -8,6 +8,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::NaiveDate;
+use penny_pilot_core::ask::Query;
 use penny_pilot_core::ports::{BoxFuture, ModelProvider, NotConfigured, Suggestion};
 use penny_pilot_core::{Error, Result, Secret};
 use serde_json::{Value, json};
@@ -193,6 +195,53 @@ const CLASSIFY_SYSTEM: &str = "You categorize bank transactions. Answer with one
 const ANSWER_SYSTEM: &str = "You answer questions about the user's own budget. Be brief and \
     name the amounts and currencies you use.";
 
+/// What the reasoning role writes before anything is counted: the query behind the question
+/// (ADR-0003). The schema carries every property, as a strict one must, and `category_id` takes
+/// null when the question names none.
+fn query_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "from", "to", "category_id"],
+        "properties": {
+            "kind": {
+                "type": "string",
+                "enum": ["spend", "by_category", "month_over_month", "forecast"],
+                "description": "spend: one total for the months. by_category: every category's \
+                    spend. month_over_month: the month in `to` against the month before it. \
+                    forecast: the month after the months named."
+            },
+            "from": {
+                "type": "string",
+                "description": "The first month the question reads, as YYYY-MM."
+            },
+            "to": {
+                "type": "string",
+                "description": "The last month the question reads, as YYYY-MM; the same as \
+                    `from` when the question names one month."
+            },
+            "category_id": {
+                "type": ["integer", "null"],
+                "description": "Narrows a spend question to one category and the categories \
+                    below it; null when the question names none."
+            }
+        }
+    })
+}
+
+const INTERPRET_SYSTEM: &str = "You turn one plain-language question about the user's own \
+    budget into the query that answers it. Answer with one JSON object and nothing else.";
+
+/// The question with the day it was asked, so a relative month resolves against real dates.
+fn asked(question: &str, today: NaiveDate) -> String {
+    format!("{} Today is {}.", question.trim(), today.format("%Y-%m-%d"))
+}
+
+fn interpreted(text: &str) -> Result<Query> {
+    serde_json::from_str(text)
+        .map_err(|error| Error::Backend(format!("the model did not answer with a query: {error}")))
+}
+
 #[derive(serde::Deserialize)]
 struct WireSuggestion {
     category: String,
@@ -335,6 +384,34 @@ impl ModelProvider for Openai {
                 .ok_or_else(|| unexpected(&reply))
         })
     }
+
+    fn interpret(&self, question: &str, today: NaiveDate) -> BoxFuture<'_, Result<Query>> {
+        let body = json!({
+            "model": self.model,
+            "messages": [
+                { "role": "system", "content": INTERPRET_SYSTEM },
+                { "role": "user", "content": asked(question, today) },
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "query",
+                    "strict": true,
+                    "schema": query_schema(),
+                },
+            },
+        });
+        let url = format!("{}/chat/completions", self.base);
+
+        Box::pin(async move {
+            let reply = post_json(&self.http, &url, self.headers(), body).await?;
+            let content = reply["choices"][0]["message"]["content"]
+                .as_str()
+                .ok_or_else(|| unexpected(&reply))?;
+
+            interpreted(content)
+        })
+    }
 }
 
 struct Anthropic {
@@ -397,6 +474,28 @@ impl ModelProvider for Anthropic {
             text_of(&reply)
         })
     }
+
+    fn interpret(&self, question: &str, today: NaiveDate) -> BoxFuture<'_, Result<Query>> {
+        let body = json!({
+            "model": self.model,
+            "max_tokens": 1024,
+            "system": INTERPRET_SYSTEM,
+            "messages": [{ "role": "user", "content": asked(question, today) }],
+            "output_config": {
+                "format": {
+                    "type": "json_schema",
+                    "schema": query_schema(),
+                },
+            },
+        });
+        let url = format!("{}/v1/messages", self.base);
+
+        Box::pin(async move {
+            let reply = post_json(&self.http, &url, self.headers(), body).await?;
+
+            interpreted(&text_of(&reply)?)
+        })
+    }
 }
 
 struct Ollama {
@@ -453,6 +552,32 @@ impl ModelProvider for Ollama {
                 .as_str()
                 .map(str::to_owned)
                 .ok_or_else(|| unexpected(&reply))
+        })
+    }
+
+    fn interpret(&self, question: &str, today: NaiveDate) -> BoxFuture<'_, Result<Query>> {
+        let body = json!({
+            "model": self.model,
+            "messages": [
+                { "role": "system", "content": INTERPRET_SYSTEM },
+                { "role": "user", "content": format!(
+                    "{}\nAnswer with one JSON object holding kind, from, to and category_id.",
+                    asked(question, today),
+                ) },
+            ],
+            "stream": false,
+            "format": "json",
+            "keep_alive": "5m",
+        });
+        let url = format!("{}/api/chat", self.base);
+
+        Box::pin(async move {
+            let reply = post_json(&self.http, &url, Vec::new(), body).await?;
+            let content = reply["message"]["content"]
+                .as_str()
+                .ok_or_else(|| unexpected(&reply))?;
+
+            interpreted(content)
         })
     }
 }

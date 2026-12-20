@@ -22,12 +22,23 @@ pub struct Accounts;
 impl Accounts {
     /// Every live account, in creation order.
     pub async fn list(&self) -> laravel::Result<Vec<Account>> {
-        let rows = db::table("account")
-            .select(COLUMNS)
-            .filter(col("deleted_at").is_null())
-            .order_by("id")
-            .get::<Stored>()
-            .await?;
+        self.read(true).await
+    }
+
+    /// Every account, soft-deleted included, so spend that points at a deleted account still
+    /// resolves the currency it was recorded in (spec #25).
+    pub async fn including_deleted(&self) -> laravel::Result<Vec<Account>> {
+        self.read(false).await
+    }
+
+    /// Reads every account, dropping the soft-deleted ones when `live_only` is set.
+    async fn read(&self, live_only: bool) -> laravel::Result<Vec<Account>> {
+        let mut query = db::table("account").select(COLUMNS);
+        if live_only {
+            query = query.filter(col("deleted_at").is_null());
+        }
+
+        let rows = query.order_by("id").get::<Stored>().await?;
 
         Ok(rows.into_iter().map(stored).collect::<Result<Vec<_>>>()?)
     }

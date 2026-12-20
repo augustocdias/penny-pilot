@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use chrono::NaiveDate;
+use penny_pilot_core::ask::Query;
 use penny_pilot_core::ports::{BoxFuture, ModelProvider, SecretStore, Suggestion};
 use penny_pilot_core::{Error, Result, Secret};
 
@@ -14,7 +16,9 @@ use penny_pilot_core::{Error, Result, Secret};
 #[derive(Debug, Clone)]
 pub struct FakeModel {
     suggestion: Suggestion,
+    query: Option<Query>,
     answer: Option<String>,
+    echo: bool,
     failures: Arc<AtomicUsize>,
     failure: String,
 }
@@ -26,7 +30,9 @@ impl FakeModel {
                 category: category.into(),
                 confidence,
             },
+            query: None,
             answer: None,
+            echo: false,
             failures: Arc::new(AtomicUsize::new(0)),
             failure: String::new(),
         }
@@ -42,6 +48,19 @@ impl FakeModel {
     /// Also answer the reasoning role with a fixed text.
     pub fn answering(mut self, answer: impl Into<String>) -> Self {
         self.answer = Some(answer.into());
+        self
+    }
+
+    /// Write this query for any question the reasoning role is asked.
+    pub fn interpreting(mut self, query: Query) -> Self {
+        self.query = Some(query);
+        self
+    }
+
+    /// Answer with the prompt it received, so a test sees what the application grounded the
+    /// answer in.
+    pub fn echoing(mut self) -> Self {
+        self.echo = true;
         self
     }
 }
@@ -70,8 +89,16 @@ impl ModelProvider for FakeModel {
         Box::pin(async move { Ok(suggestion) })
     }
 
-    fn answer(&self, _question: &str) -> BoxFuture<'_, Result<String>> {
-        let answer = self.answer.clone();
+    fn interpret(&self, _question: &str, _today: NaiveDate) -> BoxFuture<'_, Result<Query>> {
+        let query = self.query.clone();
+        Box::pin(async move { query.ok_or(Error::ModelNotConfigured) })
+    }
+
+    fn answer(&self, question: &str) -> BoxFuture<'_, Result<String>> {
+        let answer = self
+            .echo
+            .then(|| question.to_owned())
+            .or_else(|| self.answer.clone());
         Box::pin(async move { answer.ok_or(Error::ModelNotConfigured) })
     }
 }

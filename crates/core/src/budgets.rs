@@ -97,11 +97,25 @@ impl Period {
             .pred_opt()
             .expect("the day before a month begins is inside the month before it")
     }
+
+    /// How many months run from this one to `to`, both included. Zero or negative when `to` is
+    /// earlier, so a caller can check a span before walking it.
+    pub fn months_to(self, to: Self) -> i32 {
+        (to.year - self.year) * 12 + to.month as i32 - self.month as i32 + 1
+    }
 }
 
 impl Serialize for Period {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.as_key())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Period {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let key = <String as serde::Deserialize>::deserialize(deserializer)?;
+
+        Self::parse(&key).map_err(serde::de::Error::custom)
     }
 }
 
@@ -446,6 +460,8 @@ mod tests {
     fn a_period_is_the_year_and_month_a_client_asks_for() {
         assert_eq!(period("2026-12").as_key(), "2026-12");
         assert_eq!(period("2026-12").next().as_key(), "2027-01");
+        assert_eq!(period("2026-01").months_to(period("2026-12")), 12);
+        assert_eq!(period("2026-03").months_to(period("2026-01")), -1);
         assert_eq!(
             period("2026-01").first_day(),
             NaiveDate::from_ymd_opt(2026, 1, 1).expect("a date")
@@ -471,6 +487,7 @@ mod tests {
     fn the_month_before_a_period_and_the_last_day_it_holds() {
         assert_eq!(period("2026-01").previous().as_key(), "2025-12");
         assert_eq!(period("2026-12").previous().as_key(), "2026-11");
+        assert_eq!(period("2026-03").months_to(period("2026-05")), 3);
         assert_eq!(
             period("2026-02").last_day(),
             NaiveDate::from_ymd_opt(2026, 2, 28).expect("a date")

@@ -23,6 +23,7 @@ laravel-rust = { version = "0.4.0", default-features = false, features = ["datab
 laravel-currency = "0.1.1"
 penny-pilot-persistence = { path = "../persistence" }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 toml_edit = "0.25"
 tracing.workspace = true
