@@ -250,7 +250,7 @@ impl Lookup {
 
         for child in below {
             let (child_budget, child_spent) = self.totals(*child, month, children, path)?;
-            budget = add(budget, child_budget);
+            budget = add(budget, child_budget)?;
             spent = spent.saturating_add(child_spent);
         }
 
@@ -321,11 +321,22 @@ fn children(categories: &[Category]) -> HashMap<i64, Vec<i64>> {
     children
 }
 
-fn add(left: Option<i64>, right: Option<i64>) -> Option<i64> {
-    match (left, right) {
-        (None, None) => None,
-        (left, right) => Some(left.unwrap_or(0).saturating_add(right.unwrap_or(0))),
+/// Adds two optional totals, refusing one the storage type cannot hold: a saturated parent would
+/// not be the sum of its children.
+fn add(left: Option<i64>, right: Option<i64>) -> Result<Option<i64>, Violation> {
+    if left.is_none() && right.is_none() {
+        return Ok(None);
     }
+
+    left.unwrap_or(0)
+        .checked_add(right.unwrap_or(0))
+        .map(Some)
+        .ok_or_else(|| {
+            Violation::new(
+                "amount_minor",
+                "The budgets below this category are too large to add up.",
+            )
+        })
 }
 
 #[cfg(test)]
@@ -567,6 +578,17 @@ mod tests {
             .expect_err("a cycle cannot be totalled");
 
         assert_eq!(error.field, "category_id");
+    }
+
+    #[test]
+    fn a_total_too_large_to_add_up_is_refused() {
+        let december = period("2026-12");
+        let budgets = [budget(2, december, i64::MAX), budget(3, december, 1)];
+
+        let error = super::view(&tree(), &budgets, &[], december, eur(), false)
+            .expect_err("a parent total past i64 cannot be shown");
+
+        assert_eq!(error.field, "amount_minor");
     }
 
     #[test]
