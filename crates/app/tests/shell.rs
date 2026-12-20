@@ -324,21 +324,55 @@ async fn clicking_a_nav_item_shows_that_screen(cx: &mut TestAppContext) {
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     let view = window.root(&mut cx).expect("the shell is the root view");
 
-    let bounds = cx
-        .debug_bounds("nav-transactions")
-        .expect("the transactions item draws");
-    cx.simulate_click(bounds.center(), Modifiers::none());
-    assert_eq!(
-        view.read_with(&cx, |view, _| view.shell().screen()),
-        Screen::Transactions
+    // gpui looks debug selectors up by `&'static str`, so the table is written out rather
+    // than derived from `Screen::key`.
+    let nav = [
+        ("nav-accounts", Screen::Accounts),
+        ("nav-transactions", Screen::Transactions),
+        ("nav-categories", Screen::Categories),
+        ("nav-budgets", Screen::Budgets),
+        ("nav-scheduled", Screen::Scheduled),
+        ("nav-insights", Screen::Insights),
+        ("nav-alerts", Screen::Alerts),
+        ("nav-approvals", Screen::Approvals),
+        ("nav-settings", Screen::Settings),
+    ];
+
+    for (selector, screen) in nav {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("the {selector} item draws"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        assert_eq!(view.read_with(&cx, |view, _| view.shell().screen()), screen);
+    }
+}
+
+#[test]
+fn a_url_without_a_scheme_is_reported_as_typed() {
+    let shell = Shell::boot(
+        ConnectionConfig::resolve(Some("localhost:8787".to_owned())),
+        secrets().as_ref(),
     );
 
-    let bounds = cx
-        .debug_bounds("nav-approvals")
-        .expect("the approvals item draws");
-    cx.simulate_click(bounds.center(), Modifiers::none());
     assert_eq!(
-        view.read_with(&cx, |view, _| view.shell().screen()),
-        Screen::Approvals
+        shell.connection(),
+        &Connection::Failed {
+            message: "`localhost:8787` is not a server URL".to_owned()
+        }
     );
+}
+
+#[test]
+fn an_answer_that_is_not_a_discovery_payload_names_the_server() {
+    let (url, _requests) = stub_server(200, "<html>not penny pilot</html>");
+    let shell = Shell::boot(
+        ConnectionConfig::resolve(Some(url.clone())),
+        secrets().as_ref(),
+    );
+
+    let Connection::Failed { message } = shell.connection() else {
+        panic!("a page that is not a discovery answer cannot be connected to");
+    };
+    assert!(message.contains(&url), "{message}");
+    assert!(message.contains("discovery payload"), "{message}");
 }

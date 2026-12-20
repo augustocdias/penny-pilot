@@ -29,6 +29,8 @@ pub struct Shell {
 impl Shell {
     /// Read the bearer token from the keychain and ask the server what it expects of a
     /// client. A failure leaves the screens reachable with the message showing.
+    /// limit: one attempt at boot and no way to try again from the window; revisit with the
+    /// settings screen that lets the person change the server.
     pub fn boot(config: ConnectionConfig, secrets: &dyn SecretStore) -> Self {
         let connection = connect(&config, secrets);
 
