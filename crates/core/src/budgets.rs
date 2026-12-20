@@ -395,7 +395,7 @@ mod tests {
         super::view(categories, budgets, spend, period, eur(), rollover).expect("a readable view")
     }
 
-    fn line<'a>(view: &'a BudgetView, category_id: i64) -> &'a BudgetLine {
+    fn line(view: &BudgetView, category_id: i64) -> &BudgetLine {
         view.lines
             .iter()
             .find(|line| line.category_id == category_id)
