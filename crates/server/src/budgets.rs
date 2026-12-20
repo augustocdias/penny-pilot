@@ -108,7 +108,7 @@ fn read_period(period: Option<&str>) -> Result<Period, ApiError> {
     Period::parse(period).map_err(ApiError::invalid)
 }
 
-fn read_currency(code: &str) -> Result<Currency, ApiError> {
+pub(crate) fn read_currency(code: &str) -> Result<Currency, ApiError> {
     Currency::of(code)
         .map_err(|error| ApiError::invalid(Violation::new("currency", error.to_string())))
 }

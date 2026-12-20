@@ -15,6 +15,7 @@ path = "src/main.rs"
 penny-pilot-adapters = { path = "../adapters" }
 penny-pilot-api = { path = "../api" }
 anyhow.workspace = true
+chrono.workspace = true
 config = "0.15"
 penny-pilot-core = { path = "../core" }
 directories = "6"

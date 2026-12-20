@@ -9,6 +9,7 @@ use crate::auth;
 use crate::bootstrap::AppConfig;
 use crate::budgets;
 use crate::categories;
+use crate::insights;
 use crate::merchants;
 use crate::onboarding;
 use crate::transactions;
@@ -45,6 +46,8 @@ pub fn api(route: &mut Router) {
     route.get("/transactions/{id}", transactions::show);
     route.post("/transactions", transactions::store);
     route.put("/transactions/{id}", transactions::update);
+
+    route.get("/insights/weekly", insights::weekly);
 
     route.get("/budgets", budgets::index);
     route.put("/budgets", budgets::store);

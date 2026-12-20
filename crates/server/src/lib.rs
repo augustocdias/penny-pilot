@@ -8,6 +8,7 @@ pub mod bootstrap;
 pub mod budgets;
 pub mod categories;
 pub mod error;
+pub mod insights;
 pub mod merchants;
 pub mod onboarding;
 pub mod routes;
