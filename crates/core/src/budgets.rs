@@ -75,6 +75,28 @@ impl Period {
             },
         }
     }
+
+    /// The month before this one, so a view can compare with it.
+    pub fn previous(self) -> Self {
+        match self.month {
+            1 => Self {
+                year: self.year - 1,
+                month: 12,
+            },
+            month => Self {
+                year: self.year,
+                month: month - 1,
+            },
+        }
+    }
+
+    /// The last day this month holds, so a span of days can stop at it.
+    pub fn last_day(self) -> NaiveDate {
+        self.next()
+            .first_day()
+            .pred_opt()
+            .expect("the day before a month begins is inside the month before it")
+    }
 }
 
 impl Serialize for Period {
@@ -128,12 +150,23 @@ impl NewBudget {
     }
 }
 
-/// What a category recorded as spend in one month. The caller adds up the transactions it read;
+/// What one category recorded as spend in one month. The caller adds up the transactions it read;
 /// this is the amount core totals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spend {
     pub category_id: i64,
     pub period: Period,
+    pub amount_minor: i64,
+}
+
+/// What one category spent on one day, already allocated the way the budget view allocates it: a
+/// split names the category of each line and a plain expense its own, so the same money is never
+/// counted twice. `category_id` is `None` for spend no category classified, which counts in a total
+/// but names no category.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaySpend {
+    pub category_id: Option<i64>,
+    pub day: NaiveDate,
     pub amount_minor: i64,
 }
 
@@ -425,6 +458,20 @@ mod tests {
         let day = NaiveDate::from_ymd_opt(2026, 2, 17).expect("a date");
 
         assert_eq!(Period::of(day).as_key(), "2026-02");
+    }
+
+    #[test]
+    fn the_month_before_a_period_and_the_last_day_it_holds() {
+        assert_eq!(period("2026-01").previous().as_key(), "2025-12");
+        assert_eq!(period("2026-12").previous().as_key(), "2026-11");
+        assert_eq!(
+            period("2026-02").last_day(),
+            NaiveDate::from_ymd_opt(2026, 2, 28).expect("a date")
+        );
+        assert_eq!(
+            period("2028-02").last_day(),
+            NaiveDate::from_ymd_opt(2028, 2, 29).expect("a leap year's date")
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod actor;
 pub mod backup;
 pub mod budgets;
 pub mod categories;
+pub mod insights;
 pub mod merchants;
 pub mod onboarding;
 pub mod ports;
