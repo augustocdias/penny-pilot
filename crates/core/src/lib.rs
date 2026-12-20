@@ -11,6 +11,7 @@ pub mod categories;
 pub mod config;
 pub mod insights;
 pub mod merchants;
+pub(crate) mod name;
 pub mod onboarding;
 pub mod ports;
 pub mod secret;

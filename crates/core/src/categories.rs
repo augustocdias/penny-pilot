@@ -35,25 +35,9 @@ impl Category {
     }
 }
 
-/// The longest name the API accepts, in characters. SQLite stores the column as TEXT and
-/// enforces no length, so this rule is the only cap.
-pub const MAX_NAME_CHARS: usize = 255;
-
 /// Trims a requested name and refuses a blank or over-long one.
 pub fn validated_name(requested: &str) -> Result<String> {
-    let name = requested.trim();
-
-    if name.is_empty() {
-        return Err(Error::Invalid("A category needs a name.".to_owned()));
-    }
-
-    if name.chars().count() > MAX_NAME_CHARS {
-        return Err(Error::Invalid(format!(
-            "A category name may be at most {MAX_NAME_CHARS} characters."
-        )));
-    }
-
-    Ok(name.to_owned())
+    crate::name::validated(requested, "A category").map_err(Error::from)
 }
 
 /// Whether `parent_id` may be the parent of the category `id` (`None` for a category that
@@ -132,13 +116,14 @@ mod tests {
     #[test]
     fn a_name_is_trimmed_and_a_blank_name_is_refused() {
         assert_eq!(validated_name("  Groceries ").expect("a name"), "Groceries");
-        assert!(validated_name("   ").is_err());
+        let blank = validated_name("   ").expect_err("a blank name");
+        assert_eq!(blank.to_string(), "A category needs a name.");
     }
 
     #[test]
     fn a_name_is_capped_at_the_255_characters_the_column_holds() {
         // Two-byte characters, so a byte cap would refuse the longest legal name.
-        let longest = "é".repeat(MAX_NAME_CHARS);
+        let longest = "é".repeat(crate::name::MAX_CHARS);
         assert!(validated_name(&longest).is_ok());
         assert!(validated_name(&format!("{longest}e")).is_err());
     }

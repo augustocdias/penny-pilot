@@ -7,10 +7,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use crate::Violation;
 
-/// The longest name the API accepts, in characters. SQLite stores the column as TEXT and
-/// enforces no length, so this rule is the only cap.
-pub const MAX_NAME_CHARS: usize = 255;
-
 /// The last day a statement cycle may close or fall due.
 pub const MAX_STATEMENT_DAY: u8 = 31;
 
@@ -158,20 +154,7 @@ impl Account {
 
 /// Trims a requested name and refuses a blank or over-long one.
 pub fn validated_name(requested: &str) -> Result<String, Violation> {
-    let name = requested.trim();
-
-    if name.is_empty() {
-        return Err(Violation::new("name", "An account needs a name."));
-    }
-
-    if name.chars().count() > MAX_NAME_CHARS {
-        return Err(Violation::new(
-            "name",
-            format!("An account name may be at most {MAX_NAME_CHARS} characters."),
-        ));
-    }
-
-    Ok(name.to_owned())
+    crate::name::validated(requested, "An account")
 }
 
 /// A credit card carries both statement days; every other type carries neither.
@@ -250,13 +233,14 @@ mod tests {
     #[test]
     fn a_name_is_trimmed_and_a_blank_name_is_refused() {
         assert_eq!(validated_name("  Everyday ").expect("a name"), "Everyday");
-        assert!(validated_name("   ").is_err());
+        let blank = validated_name("   ").expect_err("a blank name");
+        assert_eq!(blank.message, "An account needs a name.");
     }
 
     #[test]
     fn a_name_is_capped_at_the_255_characters_the_column_holds() {
         // Two-byte characters, so a byte cap would refuse the longest legal name.
-        let longest = "é".repeat(MAX_NAME_CHARS);
+        let longest = "é".repeat(crate::name::MAX_CHARS);
         assert!(validated_name(&longest).is_ok());
         assert!(validated_name(&format!("{longest}e")).is_err());
     }

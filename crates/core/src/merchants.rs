@@ -8,10 +8,6 @@ use serde::Serialize;
 
 use crate::Violation;
 
-/// The longest canonical name the API accepts, in characters. SQLite stores the column as TEXT
-/// and enforces no length, so this rule is the only cap.
-pub const MAX_NAME_CHARS: usize = 255;
-
 /// A counterparty: the stored id and the canonical name a client shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Merchant {
@@ -78,20 +74,7 @@ pub fn normalize(text: &str) -> String {
 
 /// Trims a requested name and refuses a blank or over-long one.
 pub fn validated_name(requested: &str) -> Result<String, Violation> {
-    let name = requested.trim();
-
-    if name.is_empty() {
-        return Err(Violation::new("name", "A merchant needs a name."));
-    }
-
-    if name.chars().count() > MAX_NAME_CHARS {
-        return Err(Violation::new(
-            "name",
-            format!("A merchant name may be at most {MAX_NAME_CHARS} characters."),
-        ));
-    }
-
-    Ok(name.to_owned())
+    crate::name::validated(requested, "A merchant")
 }
 
 /// Trims a requested pattern and refuses a blank one or one `regex` cannot compile, so every
@@ -188,8 +171,9 @@ mod tests {
 
         let blank = validated_name("   ").expect_err("a blank name");
         assert_eq!(blank.field, "name");
+        assert_eq!(blank.message, "A merchant needs a name.");
 
-        let longest = "é".repeat(MAX_NAME_CHARS);
+        let longest = "é".repeat(crate::name::MAX_CHARS);
         assert!(validated_name(&longest).is_ok());
 
         let over_long = validated_name(&format!("{longest}e")).expect_err("a long name");
