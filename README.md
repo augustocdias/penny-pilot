@@ -57,6 +57,13 @@ optional and unknown keys stop the process, so a typo never runs silently.
 `PENNY_PILOT_BASE_PATH` sets the framework's base path: logs land in
 `$PENNY_PILOT_BASE_PATH/storage/logs`, one rotating file per day.
 
+The settings a user changes while the app runs live in the SQLite file instead (ADR-0010):
+`GET`/`PUT /api/config` reads and replaces the budget rollover toggle and the unusual-spend
+multiplier and absolute threshold, and `GET /api/webhooks` lists the per-user webhook URLs that
+`POST /api/webhooks` and `DELETE /api/webhooks/{id}` manage. Every read goes to the file, so a
+change applies without a restart. A webhook stores its URL alone; its retry policy stays in
+`config.toml`.
+
 Secrets never enter `config.toml` or the database. They live in the OS keychain (macOS
 Keychain, Linux Secret Service) behind `core::ports::SecretStore`, and `Secret`'s `Debug`
 prints a placeholder. The entry names follow the provider: `openai_api_key`,

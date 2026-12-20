@@ -7,6 +7,7 @@ pub mod actor;
 pub mod backup;
 pub mod budgets;
 pub mod categories;
+pub mod config;
 pub mod insights;
 pub mod merchants;
 pub mod onboarding;
@@ -15,6 +16,7 @@ pub mod secret;
 pub mod spend;
 pub mod transactions;
 pub mod transfers;
+pub mod webhooks;
 
 pub use actor::Actor;
 pub use secret::Secret;

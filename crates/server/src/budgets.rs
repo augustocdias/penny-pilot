@@ -33,13 +33,12 @@ impl BudgetInput {
 }
 
 /// The month a view shows, and the currency its amounts are in. Both are required: a view of
-/// every month or every currency would compare amounts that never add up (ADR-0012).
+/// every month or every currency would compare amounts that never add up (ADR-0012). Whether the
+/// surplus of earlier months carries is the stored toggle, read per request (ADR-0010).
 #[laravel::query]
 pub struct ViewQuery {
     pub period: Option<String>,
     pub currency: Option<String>,
-    #[default]
-    pub rollover: bool,
 }
 
 /// The category and month a stored target is keyed by.
@@ -85,7 +84,7 @@ pub async fn index(Query(query): Query<ViewQuery>) -> laravel::Result<Json<Budge
     let period = query.period()?;
     let currency = query.currency()?;
 
-    Ok(Json(service::view(period, currency, query.rollover).await?))
+    Ok(Json(service::view(period, currency).await?))
 }
 
 pub async fn store(request: Request) -> laravel::Result<Json<Budget>> {

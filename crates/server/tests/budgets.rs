@@ -106,6 +106,17 @@ fn line(view: &serde_json::Value, category_id: i64) -> serde_json::Value {
         .clone()
 }
 
+async fn set_rollover(app: &Application, rollover: bool) {
+    app.put("/api/config")
+        .json(json!({
+            "budget_rollover": rollover,
+            "unusual_spend_multiplier": 3.0,
+            "unusual_spend_threshold_minor": null
+        }))
+        .await
+        .assert_ok();
+}
+
 async fn expense(
     app: &Application,
     account_id: i64,
@@ -275,7 +286,7 @@ async fn a_transaction_in_another_currency_is_not_compared(app: Application) {
 }
 
 #[laravel::test(app = boot)]
-async fn rollover_carries_surplus_and_never_overspend(app: Application) {
+async fn the_stored_rollover_toggle_carries_surplus_and_never_overspend(app: Application) {
     let food = category(&app, "Food").await;
     let groceries = child(&app, "Groceries", food).await;
     let restaurants = child(&app, "Restaurants", food).await;
@@ -288,7 +299,15 @@ async fn rollover_carries_surplus_and_never_overspend(app: Application) {
     expense(&app, account, 4_000, "2026-01-10", groceries).await;
     expense(&app, account, 9_000, "2026-01-11", restaurants).await;
 
-    let shown = view(&app, "period=2026-02&currency=EUR&rollover=true").await;
+    let hidden = view(&app, "period=2026-02&currency=EUR").await;
+    assert_eq!(hidden["rollover"], false);
+    assert_eq!(line(&hidden, groceries)["carry_minor"], 0);
+    assert_eq!(line(&hidden, groceries)["remaining_minor"], 10_000);
+
+    // The toggle is stored, and every view reads it, so flipping it needs no restart.
+    set_rollover(&app, true).await;
+    let shown = view(&app, "period=2026-02&currency=EUR").await;
+    assert_eq!(shown["rollover"], true);
     assert_eq!(line(&shown, groceries)["carry_minor"], 6_000);
     assert_eq!(line(&shown, restaurants)["carry_minor"], 0);
     // Restaurants went 4000 past January, so the parent pools 2000 rather than 6000.
@@ -297,13 +316,10 @@ async fn rollover_carries_surplus_and_never_overspend(app: Application) {
     assert_eq!(line(&shown, restaurants)["remaining_minor"], 5_000);
     assert_eq!(line(&shown, food)["remaining_minor"], 17_000);
 
-    let hidden = view(&app, "period=2026-02&currency=EUR").await;
-    assert_eq!(line(&hidden, groceries)["carry_minor"], 0);
-    assert_eq!(line(&hidden, groceries)["remaining_minor"], 10_000);
-
     // The toggle only changes what is displayed.
-    let again = view(&app, "period=2026-02&currency=EUR&rollover=true").await;
-    assert_eq!(again, shown);
+    set_rollover(&app, false).await;
+    let again = view(&app, "period=2026-02&currency=EUR").await;
+    assert_eq!(again, hidden);
     app.assert_database_count("budget", 4).await;
 }
 

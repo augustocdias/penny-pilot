@@ -12,6 +12,7 @@ use penny_pilot_core::transactions::Transaction;
 use penny_pilot_persistence::accounts::Accounts;
 use penny_pilot_persistence::budgets::Budgets;
 use penny_pilot_persistence::categories::Categories;
+use penny_pilot_persistence::config::RuntimeConfigs;
 use penny_pilot_persistence::transactions::Transactions;
 
 use crate::error::{ApiError, atomically, refuse};
@@ -75,13 +76,10 @@ pub async fn save(budget: NewBudget) -> Result<Budget, ApiError> {
     Ok(budget.into_budget())
 }
 
-/// The targets of one month in one currency, with the spend that month recorded and, when
-/// asked, the surplus earlier months left over.
-pub async fn view(
-    period: Period,
-    currency: Currency,
-    rollover: bool,
-) -> Result<BudgetView, ApiError> {
+/// The targets of one month in one currency, with the spend that month recorded and, when the
+/// stored toggle asks for it, the surplus earlier months left over.
+pub async fn view(period: Period, currency: Currency) -> Result<BudgetView, ApiError> {
+    let rollover = RuntimeConfigs.get().await?.budget_rollover;
     let categories = Categories.list().await?;
     let budgets = Budgets.list(currency.code()).await?;
 

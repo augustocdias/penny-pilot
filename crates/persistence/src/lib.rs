@@ -9,9 +9,11 @@ use std::path::Path;
 pub mod accounts;
 pub mod budgets;
 pub mod categories;
+pub mod config;
 pub mod merchants;
 pub mod transactions;
 pub mod transfers;
+pub mod webhooks;
 
 /// The pragmas every connection opens with: WAL so reads continue during a write, a 5 s
 /// busy timeout, and `synchronous=FULL` so a crash loses no committed transaction.

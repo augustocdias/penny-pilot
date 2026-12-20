@@ -7,6 +7,7 @@ pub mod backup;
 pub mod bootstrap;
 pub mod budgets;
 pub mod categories;
+pub mod config;
 pub mod error;
 pub mod insights;
 pub mod merchants;
@@ -14,6 +15,7 @@ pub mod onboarding;
 pub mod routes;
 pub mod transactions;
 pub mod transfers;
+pub mod webhooks;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 

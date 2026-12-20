@@ -9,11 +9,13 @@ use crate::auth;
 use crate::bootstrap::AppConfig;
 use crate::budgets;
 use crate::categories;
+use crate::config;
 use crate::insights;
 use crate::merchants;
 use crate::onboarding;
 use crate::transactions;
 use crate::transfers;
+use crate::webhooks;
 
 pub fn api(route: &mut Router) {
     route.get("/accounts", accounts::index);
@@ -61,6 +63,13 @@ pub fn api(route: &mut Router) {
     route.get("/transfers/{id}", transfers::show);
     route.post("/transfers", transfers::store);
     route.post("/transfers/{id}/fill", transfers::fill);
+
+    route.get("/config", config::show);
+    route.put("/config", config::update);
+
+    route.get("/webhooks", webhooks::index);
+    route.post("/webhooks", webhooks::store);
+    route.delete("/webhooks/{id}", webhooks::destroy);
 
     // The auth seam guards the whole `api` group; discovery is exempt because a client reads
     // the mode before it holds any credential (ADR-0009).
