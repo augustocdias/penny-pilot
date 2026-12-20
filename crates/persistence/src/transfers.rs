@@ -39,6 +39,15 @@ type Stored = (
     Option<i64>,
 );
 
+/// What a fill did. A side that already holds a leg or a transaction already on another
+/// transfer cannot be filled, so both cases report themselves instead of overwriting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filled {
+    Filled,
+    SideTaken,
+    LegTaken,
+}
+
 pub struct Transfers;
 
 impl Transfers {
@@ -151,12 +160,20 @@ impl Transfers {
 
     /// Links the pending side to a stored transaction and makes that row a transfer leg: a
     /// transfer has no category, so the row loses its split lines and stops counting as
-    /// spending (ADR-0002). Both writes share one SQLite transaction.
-    pub async fn fill(&self, id: i64, side: Side, transaction_id: i64) -> laravel::Result<()> {
+    /// spending (ADR-0002). The check and both writes share one SQLite transaction, so a
+    /// counterpart that arrived at the same moment cannot become a leg twice.
+    pub async fn fill(&self, id: i64, side: Side, transaction_id: i64) -> laravel::Result<Filled> {
         db::transaction(async |_| {
+            if self.linked(transaction_id).await? {
+                return Ok(Filled::LegTaken);
+            }
+
+            if !set_leg(id, side, transaction_id).await? {
+                return Ok(Filled::SideTaken);
+            }
+
             let no_category: Option<i64> = None;
 
-            set_leg(id, side, transaction_id).await?;
             db::table("transaction")
                 .filter(col("id").eq(transaction_id))
                 .update(values! {
@@ -170,7 +187,7 @@ impl Transfers {
                 .delete()
                 .await?;
 
-            Ok(())
+            Ok(Filled::Filled)
         })
         .await
     }
@@ -192,12 +209,14 @@ impl Transfers {
     }
 
     /// The live transactions that could be the pending leg: the same account, amount and date,
-    /// and not already on a transfer. The caller decides which one to use.
+    /// typed the way money moves on that side, and not already on a transfer. The caller
+    /// decides which one to use.
     pub async fn candidates(
         &self,
         account_id: i64,
         amount_minor: i64,
         day: NaiveDate,
+        side: Side,
     ) -> laravel::Result<Vec<i64>> {
         let rows = db::table("transaction")
             .select(["id"])
@@ -205,6 +224,7 @@ impl Transfers {
             .filter(col("account_id").eq(account_id))
             .filter(col("amount_minor").eq(amount_minor))
             .filter(col("occurred_at").eq(occurred_at(day)))
+            .filter(col("transaction_type").ne(side.contradicting_type().as_str()))
             .order_by("id")
             .get::<i64>()
             .await?;
@@ -236,10 +256,12 @@ impl Transfers {
 
         rows.into_iter()
             .map(|row| {
+                let (_, _, _, _, _, _, tx_id_source, tx_id_dest, _, _) = row;
+
                 stored(
                     row,
-                    row.6.and_then(|id| legs.get(&id).cloned()),
-                    row.7.and_then(|id| legs.get(&id).cloned()),
+                    tx_id_source.and_then(|id| legs.get(&id).cloned()),
+                    tx_id_dest.and_then(|id| legs.get(&id).cloned()),
                 )
             })
             .collect::<Result<Vec<_>>>()
@@ -247,30 +269,33 @@ impl Transfers {
     }
 }
 
-/// Links one side of a transfer row to the transaction that records it.
-async fn set_leg(id: i64, side: Side, leg_id: i64) -> laravel::Result<()> {
-    match side {
+/// Links one side of a transfer row to the transaction that records it, and reports whether
+/// the side still waited for a leg, so a second fill cannot replace the link.
+async fn set_leg(id: i64, side: Side, leg_id: i64) -> laravel::Result<bool> {
+    let changed = match side {
         Side::Source => {
             db::table("transfer")
                 .filter(col("id").eq(id))
+                .filter(col("tx_id_source").is_null())
                 .update(values! {
                     tx_id_source: Some(leg_id),
                     updated_at: db::raw!("CURRENT_TIMESTAMP")
                 })
-                .await?;
+                .await?
         }
         Side::Destination => {
             db::table("transfer")
                 .filter(col("id").eq(id))
+                .filter(col("tx_id_dest").is_null())
                 .update(values! {
                     tx_id_dest: Some(leg_id),
                     updated_at: db::raw!("CURRENT_TIMESTAMP")
                 })
-                .await?;
+                .await?
         }
-    }
+    };
 
-    Ok(())
+    Ok(changed > 0)
 }
 
 /// A row as a domain transfer. A timestamp this version cannot read is refused instead of

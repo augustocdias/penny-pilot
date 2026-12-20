@@ -234,15 +234,6 @@ impl Transaction {
     }
 }
 
-/// Spend totals and budgets count income and expense only: a transfer moves money between the
-/// user's own accounts, so its legs add nothing (ADR-0002).
-pub fn spend_minor(transactions: &[Transaction]) -> i64 {
-    transactions
-        .iter()
-        .filter_map(Transaction::signed_minor)
-        .sum()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn transfer_legs_add_nothing_to_spend() {
+    fn a_transfer_leg_carries_no_sign_so_spend_never_counts_it() {
         let spending = expense(Some(1))
             .validate()
             .expect("a valid expense")
@@ -429,8 +420,9 @@ mod tests {
             ..spending.clone()
         };
 
-        let entries = vec![spending.clone(), earning, leg(3, 1), leg(4, 2)];
-
-        assert_eq!(spend_minor(&entries), 245_000);
+        assert_eq!(spending.signed_minor(), Some(-5_000));
+        assert_eq!(earning.signed_minor(), Some(250_000));
+        assert_eq!(leg(3, 1).signed_minor(), None);
+        assert_eq!(leg(4, 2).signed_minor(), None);
     }
 }

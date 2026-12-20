@@ -15,7 +15,7 @@ use laravel_currency::Currency;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::Violation;
-use crate::transactions::Transaction;
+use crate::transactions::{Transaction, TransactionType};
 
 /// The side of a transfer a leg sits on: the source pays, the destination receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,20 @@ impl Side {
                 format!("Unknown transfer side `{other}`."),
             )),
         }
+    }
+
+    /// The type a counterpart on this side cannot carry: money leaves on the source side and
+    /// arrives on the destination, so a transaction typed the other way is a different entry.
+    pub fn contradicting_type(self) -> TransactionType {
+        match self {
+            Self::Source => TransactionType::Income,
+            Self::Destination => TransactionType::Expense,
+        }
+    }
+
+    /// Whether a transaction typed `transaction_type` moves money the wrong way for this side.
+    pub fn contradicts(self, transaction_type: TransactionType) -> bool {
+        self.contradicting_type() == transaction_type
     }
 }
 
@@ -110,6 +124,9 @@ impl NewTransfer {
             .transpose()
             .map_err(|error| Violation::new("rate", error))?;
 
+        // A zero fee is no fee, so a client that always sends the field is not refused.
+        let fee_minor = self.fee_minor.filter(|fee_minor| *fee_minor != 0);
+
         if source_currency == dest_currency {
             if rate.is_some() {
                 return Err(Violation::new(
@@ -128,7 +145,7 @@ impl NewTransfer {
                 ));
             }
 
-            if self.fee_minor.is_some() {
+            if fee_minor.is_some() {
                 return Err(Violation::new(
                     "fee_minor",
                     "Only a cross-currency transfer records a fee.",
@@ -137,6 +154,7 @@ impl NewTransfer {
 
             return Ok(Self {
                 dest_amount_minor: Some(self.source_amount_minor),
+                fee_minor,
                 ..self
             });
         }
@@ -156,13 +174,14 @@ impl NewTransfer {
             )
         })?;
 
-        if let Some(fee_minor) = self.fee_minor {
+        if let Some(fee_minor) = fee_minor {
             validate_side_amount("fee_minor", fee_minor)?;
         }
 
         Ok(Self {
             dest_amount_minor: Some(dest_amount_minor),
             rate: Some(rate),
+            fee_minor,
             ..self
         })
     }
@@ -200,7 +219,7 @@ impl NewTransfer {
     }
 }
 
-/// A stored transfer with whatever legs it has. A missing leg is the pending side, so a
+/// A stored transfer with whatever legs it has. A null leg link holds the pending side, so a
 /// transfer is complete only when both legs are present (ADR-0002). The two amounts are the
 /// plan the transfer was created with, so a pending leg still knows what to match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -266,12 +285,16 @@ fn validate_side_amount(field: &'static str, amount_minor: i64) -> Result<(), Vi
 /// refused rather than guessed.
 fn validated_rate(rate: &str) -> Result<String, String> {
     let rate = rate.trim();
-    let decimal = rate
-        .parse::<f64>()
-        .is_ok_and(|value| value.is_finite() && value > 0.0)
+    let mut parts = rate.split('.');
+    let whole = parts.next().unwrap_or_default();
+    let fraction = parts.next();
+
+    let decimal = parts.next().is_none()
+        && is_digits(whole)
+        && fraction.is_none_or(is_digits)
         && rate
-            .chars()
-            .all(|character| character.is_ascii_digit() || character == '.');
+            .parse::<f64>()
+            .is_ok_and(|value| value.is_finite() && value > 0.0);
 
     if !decimal {
         return Err(format!(
@@ -280,6 +303,11 @@ fn validated_rate(rate: &str) -> Result<String, String> {
     }
 
     Ok(rate.to_owned())
+}
+
+/// One side of a decimal: at least one ASCII digit and nothing else.
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|character| character.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -417,9 +445,7 @@ mod tests {
             ..cross_currency()
         };
         assert_eq!(
-            dest.validate(&euro(), &currency("USD"))
-                .unwrap_err()
-                .field,
+            dest.validate(&euro(), &currency("USD")).unwrap_err().field,
             "dest_amount_minor"
         );
     }
@@ -472,11 +498,18 @@ mod tests {
         let zero = NewTransfer {
             fee_minor: Some(0),
             ..cross_currency()
-        };
-        assert_eq!(
-            zero.validate(&euro(), &currency("USD")).unwrap_err().field,
-            "fee_minor"
-        );
+        }
+        .validate(&euro(), &currency("USD"))
+        .expect("a zero fee is no fee");
+        assert_eq!(zero.fee_minor, None);
+
+        let within_one_currency = NewTransfer {
+            fee_minor: Some(0),
+            ..same_currency()
+        }
+        .validate(&euro(), &euro())
+        .expect("a zero fee is no fee here either");
+        assert_eq!(within_one_currency.fee_minor, None);
     }
 
     #[test]
@@ -491,7 +524,10 @@ mod tests {
             fee_minor: Some(100),
             ..same_currency()
         };
-        assert_eq!(fee.validate(&euro(), &euro()).unwrap_err().field, "fee_minor");
+        assert_eq!(
+            fee.validate(&euro(), &euro()).unwrap_err().field,
+            "fee_minor"
+        );
     }
 
     #[test]
@@ -505,14 +541,17 @@ mod tests {
 
         assert_eq!(kept.rate.as_deref(), Some("0.9187"));
 
-        for refused in ["0", "0.0", "-1", "abc", "", "1e3"] {
+        for refused in ["0", "0.0", "1.", ".92", "-1", "abc", "", "1e3"] {
             let request = NewTransfer {
                 rate: Some(refused.to_owned()),
                 ..cross_currency()
             };
 
             assert_eq!(
-                request.validate(&euro(), &currency("USD")).unwrap_err().field,
+                request
+                    .validate(&euro(), &currency("USD"))
+                    .unwrap_err()
+                    .field,
                 "rate",
                 "the rate `{refused}` is not a positive decimal"
             );
@@ -558,5 +597,14 @@ mod tests {
         }
 
         assert_eq!(Side::parse("middle").unwrap_err().field, "pending");
+    }
+
+    #[test]
+    fn a_counterpart_typed_against_its_side_moves_money_the_wrong_way() {
+        assert!(Side::Destination.contradicts(TransactionType::Expense));
+        assert!(Side::Source.contradicts(TransactionType::Income));
+
+        assert!(!Side::Destination.contradicts(TransactionType::Income));
+        assert!(!Side::Source.contradicts(TransactionType::Expense));
     }
 }

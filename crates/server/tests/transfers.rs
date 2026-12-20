@@ -391,6 +391,21 @@ async fn a_cross_currency_transfer_records_its_manual_rate_and_fee(app: Applicat
             "dest_leg": { "amount_minor": 92_000, "account_id": dollar }
         }));
 
+    // A zero fee is no fee, so a client that always sends the field is accepted.
+    app.post("/api/transfers")
+        .json(json!({
+            "occurred_at": "2026-12-19",
+            "source_account_id": euro,
+            "dest_account_id": dollar,
+            "source_amount_minor": 100_000,
+            "dest_amount_minor": 92_000,
+            "rate": "0.92",
+            "fee_minor": 0
+        }))
+        .await
+        .assert_created()
+        .assert_json(json!({ "fee_minor": null }));
+
     // The rate is what the transfer used, so it is required across currencies.
     app.post("/api/transfers")
         .json(json!({
@@ -435,7 +450,11 @@ async fn a_cross_currency_transfer_records_its_manual_rate_and_fee(app: Applicat
             "fee_minor": 100
         }),
     ] {
-        let field = if body["rate"].is_null() { "fee_minor" } else { "rate" };
+        let field = if body["rate"].is_null() {
+            "fee_minor"
+        } else {
+            "rate"
+        };
 
         app.post("/api/transfers")
             .json(body)
@@ -443,6 +462,159 @@ async fn a_cross_currency_transfer_records_its_manual_rate_and_fee(app: Applicat
             .assert_unprocessable()
             .assert_invalid(&[field]);
     }
+}
+
+#[laravel::test(app = boot)]
+async fn a_pending_leg_matches_by_the_amount_that_lands_on_its_side(app: Application) {
+    let euro = account(&app, "Everyday", "EUR").await;
+    let dollar = account(&app, "US Dollars", "USD").await;
+
+    let id = app
+        .post("/api/transfers")
+        .json(json!({
+            "occurred_at": "2026-12-19",
+            "source_account_id": euro,
+            "dest_account_id": dollar,
+            "source_amount_minor": 100_000,
+            "dest_amount_minor": 92_000,
+            "rate": "0.92",
+            "pending": "destination"
+        }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the created transfer id");
+
+    // An expense moves money out of the destination account, so it is not the credit.
+    app.post("/api/transactions")
+        .json(json!({
+            "type": "expense",
+            "amount_minor": 92_000,
+            "occurred_at": "2026-12-19",
+            "account_id": dollar
+        }))
+        .await
+        .assert_created();
+
+    // The source amount is not what lands, so a credit of it is not the counterpart either.
+    app.post("/api/transactions")
+        .json(json!({
+            "type": "income",
+            "amount_minor": 100_000,
+            "occurred_at": "2026-12-19",
+            "account_id": dollar
+        }))
+        .await
+        .assert_created();
+
+    app.post(format!("/api/transfers/{id}/fill"))
+        .json(json!({}))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["transaction_id"]);
+
+    let landed = app
+        .post("/api/transactions")
+        .json(json!({
+            "type": "income",
+            "amount_minor": 92_000,
+            "occurred_at": "2026-12-19",
+            "account_id": dollar
+        }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the arriving credit id");
+
+    app.post(format!("/api/transfers/{id}/fill"))
+        .json(json!({}))
+        .await
+        .assert_ok()
+        .assert_json(json!({ "dest_leg": { "id": landed, "amount_minor": 92_000 } }));
+}
+
+#[laravel::test(app = boot)]
+async fn a_pending_leg_is_not_filled_into_a_deleted_account(app: Application) {
+    let everyday = account(&app, "Everyday", "EUR").await;
+    let savings = account(&app, "Savings", "EUR").await;
+
+    let id = app
+        .post("/api/transfers")
+        .json(json!({
+            "occurred_at": "2026-12-19",
+            "source_account_id": everyday,
+            "dest_account_id": savings,
+            "source_amount_minor": 5_000,
+            "pending": "destination"
+        }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the created transfer id");
+
+    app.delete(format!("/api/accounts/{savings}"))
+        .await
+        .assert_no_content();
+
+    let arrived = app
+        .post("/api/transactions")
+        .json(json!({
+            "type": "income",
+            "amount_minor": 5_000,
+            "occurred_at": "2026-12-19",
+            "account_id": everyday
+        }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the arriving transaction id");
+
+    app.post(format!("/api/transfers/{id}/fill"))
+        .json(json!({ "transaction_id": arrived }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["pending"]);
+}
+
+#[laravel::test(app = boot)]
+async fn a_leg_is_not_replaced_on_its_own(app: Application) {
+    let everyday = account(&app, "Everyday", "EUR").await;
+    let savings = account(&app, "Savings", "EUR").await;
+
+    let created = app
+        .post("/api/transfers")
+        .json(json!({
+            "occurred_at": "2026-12-19",
+            "source_account_id": everyday,
+            "dest_account_id": savings,
+            "source_amount_minor": 10_000
+        }))
+        .await
+        .assert_created()
+        .json()
+        .clone();
+    let leg = created["dest_leg"]["id"].as_i64().expect("the leg id");
+
+    app.put(format!("/api/transactions/{leg}"))
+        .json(json!({
+            "type": "expense",
+            "amount_minor": 10_000,
+            "occurred_at": "2026-12-19",
+            "account_id": savings
+        }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["type"]);
+
+    // The leg is still a transfer, so nothing counts it as spending.
+    app.get(format!("/api/transactions/{leg}"))
+        .await
+        .assert_ok()
+        .assert_json(json!({ "type": "transfer", "category_id": null }));
 }
 
 #[laravel::test(app = boot)]

@@ -1,7 +1,7 @@
 //! Transaction use-cases shared by the HTTP handlers and, later, the MCP tools (ADR-0013).
 
 use laravel::validation::InvalidInput;
-use penny_pilot_core::transactions::{NewTransaction, Transaction};
+use penny_pilot_core::transactions::{NewTransaction, Transaction, TransactionType};
 use penny_pilot_persistence::accounts::Accounts;
 use penny_pilot_persistence::categories::Categories;
 use penny_pilot_persistence::merchants::Merchants;
@@ -28,8 +28,17 @@ pub async fn create(transaction: NewTransaction) -> Result<Transaction, ApiError
 /// source is removed with the row it belonged to. A refused replace leaves the stored entry
 /// alone, and an unknown id answers 404.
 pub async fn replace(id: i64, transaction: NewTransaction) -> Result<Transaction, ApiError> {
-    if Transactions.find(id).await?.is_none() {
+    let Some(stored) = Transactions.find(id).await? else {
         return Err(ApiError::Missing);
+    };
+
+    // A leg belongs to its transfer, so rewriting it as an income or expense would leave the
+    // transfer pointing at a spending entry (ADR-0002).
+    if stored.transaction_type == TransactionType::Transfer {
+        return Err(ApiError::Invalid(InvalidInput::new().with(
+            "type",
+            "A transfer leg belongs to its transfer and is not replaced on its own.",
+        )));
     }
 
     check_references(&transaction).await?;
