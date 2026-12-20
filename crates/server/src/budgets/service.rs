@@ -50,19 +50,19 @@ pub async fn save(budget: NewBudget) -> Result<Budget, ApiError> {
 
         // The stored row keeps its currency: reading the same amount in another one would
         // silently change what the target means.
-        if let Some(stored) = Budgets.find(category.id, &period).await? {
-            if stored.currency != budget.currency {
-                return Err(refuse(
-                    failure,
-                    ApiError::invalid(Violation::new(
-                        "currency",
-                        format!(
-                            "This month already holds a budget in {}; remove it before setting one in another currency.",
-                            stored.currency.code()
-                        ),
-                    )),
-                ));
-            }
+        if let Some(stored) = Budgets.find(category.id, &period).await?
+            && stored.currency != budget.currency
+        {
+            return Err(refuse(
+                failure,
+                ApiError::invalid(Violation::new(
+                    "currency",
+                    format!(
+                        "This month already holds a budget in {}; remove it before setting one in another currency.",
+                        stored.currency.code()
+                    ),
+                )),
+            ));
         }
 
         Budgets.save(&budget).await?;

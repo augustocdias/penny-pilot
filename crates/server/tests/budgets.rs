@@ -237,6 +237,22 @@ async fn spend_is_compared_against_the_budget(app: Application) {
 }
 
 #[laravel::test(app = boot)]
+async fn spend_counts_only_the_days_of_the_month_it_names(app: Application) {
+    let food = category(&app, "Food").await;
+    let account = account(&app, "EUR").await;
+
+    expense(&app, account, 1_000, "2026-12-01", food).await;
+    expense(&app, account, 2_000, "2026-12-31", food).await;
+    expense(&app, account, 4_000, "2027-01-01", food).await;
+
+    let december = view(&app, "period=2026-12&currency=EUR").await;
+    assert_eq!(line(&december, food)["spent_minor"], 3_000);
+
+    let january = view(&app, "period=2027-01&currency=EUR").await;
+    assert_eq!(line(&january, food)["spent_minor"], 4_000);
+}
+
+#[laravel::test(app = boot)]
 async fn a_transaction_in_another_currency_is_not_compared(app: Application) {
     let food = category(&app, "Food").await;
     let euros = account(&app, "EUR").await;

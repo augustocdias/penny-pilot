@@ -21,14 +21,14 @@ pub struct BudgetInput {
 
 impl BudgetInput {
     fn into_new(self) -> Result<NewBudget, ApiError> {
-        Ok(NewBudget {
+        NewBudget {
             category_id: self.category_id,
             period: Period::parse(&self.period).map_err(ApiError::invalid)?,
             amount_minor: self.amount_minor,
             currency: read_currency(&self.currency)?,
         }
         .validate()
-        .map_err(ApiError::invalid)?)
+        .map_err(ApiError::invalid)
     }
 }
 
