@@ -4,6 +4,7 @@ use laravel::validation::InvalidInput;
 use penny_pilot_core::transactions::{NewTransaction, Transaction};
 use penny_pilot_persistence::accounts::Accounts;
 use penny_pilot_persistence::categories::Categories;
+use penny_pilot_persistence::merchants::Merchants;
 use penny_pilot_persistence::transactions::Transactions;
 
 use crate::error::ApiError;
@@ -41,12 +42,18 @@ pub async fn replace(id: i64, transaction: NewTransaction) -> Result<Transaction
     Ok(transaction.into_transaction(id))
 }
 
-/// A transaction points at a live account, and at a live category for itself or for each split
-/// line. A missing row is a request error rather than a 500, and the field it belongs to is
-/// named so the client can fix it.
+/// A transaction points at a live account, at a live merchant, and at a live category for itself
+/// or for each split line. A missing row is a request error rather than a 500, and the field it
+/// belongs to is named so the client can fix it.
 async fn check_references(transaction: &NewTransaction) -> Result<(), ApiError> {
     if Accounts.find(transaction.account_id).await?.is_none() {
         return Err(missing("account_id", transaction.account_id, "account"));
+    }
+
+    if let Some(merchant_id) = transaction.merchant_id
+        && Merchants.find(merchant_id).await?.is_none()
+    {
+        return Err(missing("merchant_id", merchant_id, "merchant"));
     }
 
     if let Some(category_id) = transaction.category_id {

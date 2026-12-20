@@ -76,6 +76,14 @@ async fn transactions(app: &Application) -> Vec<serde_json::Value> {
 async fn an_expense_is_recorded_with_its_type_amount_and_date(app: Application) {
     let account = account(&app).await;
     let food = category(&app, "Food").await;
+    let merchant = app
+        .post("/api/merchants")
+        .json(json!({ "name": "Starbucks" }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the created merchant id");
 
     app.post("/api/transactions")
         .json(json!({
@@ -85,7 +93,7 @@ async fn an_expense_is_recorded_with_its_type_amount_and_date(app: Application) 
             "account_id": account,
             "category_id": food,
             "note": "  Lunch ",
-            "merchant_id": 7
+            "merchant_id": merchant
         }))
         .await
         .assert_created()
@@ -96,7 +104,7 @@ async fn an_expense_is_recorded_with_its_type_amount_and_date(app: Application) 
             "account_id": account,
             "category_id": food,
             "note": "Lunch",
-            "merchant_id": 7,
+            "merchant_id": merchant,
             "splits": [],
             "source": null
         }));
@@ -224,6 +232,23 @@ async fn a_transaction_points_at_a_live_account_and_live_categories(app: Applica
         .await
         .assert_unprocessable()
         .assert_invalid(&["splits"]);
+}
+
+#[laravel::test(app = boot)]
+async fn a_transaction_points_at_a_live_merchant(app: Application) {
+    let account = account(&app).await;
+
+    app.post("/api/transactions")
+        .json(json!({
+            "type": "expense",
+            "amount_minor": 100,
+            "occurred_at": "2026-12-19",
+            "account_id": account,
+            "merchant_id": 999_999
+        }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["merchant_id"]);
 }
 
 #[laravel::test(app = boot)]

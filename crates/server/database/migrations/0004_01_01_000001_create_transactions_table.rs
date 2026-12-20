@@ -16,8 +16,9 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
                 .foreign_id("category_id")
                 .nullable()
                 .references("category");
-            // The merchant table lands with #34, so this id is stored before it can be checked.
-            table.big_integer("merchant_id").nullable();
+            // Checked in the service once the merchant table exists (#34); no FK, because this
+            // table is created before it.
+            table.foreign_id("merchant_id").nullable();
             table.text("note").nullable();
             table.timestamps();
             table.soft_deletes();
