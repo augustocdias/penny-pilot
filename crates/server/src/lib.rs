@@ -12,7 +12,6 @@ pub mod insights;
 pub mod merchants;
 pub mod onboarding;
 pub mod routes;
-pub(crate) mod spend;
 pub mod transactions;
 pub mod transfers;
 

@@ -142,9 +142,11 @@ async fn the_week_names_the_categories_one_currency_spent_most_on(app: Applicati
     assert_eq!(week["to"], "2026-12-20");
     // The uncategorized expense counts; the dollar spend and the income of the 13th do not.
     assert_eq!(week["spent_minor"], 15_000);
+    // Food carries its two children, so it ranks with them rather than beside them.
     assert_eq!(
         week["top_categories"],
         json!([
+            { "category_id": food, "name": "Food", "spent_minor": 14_000 },
             { "category_id": restaurants, "name": "Restaurants", "spent_minor": 9_000 },
             { "category_id": groceries, "name": "Groceries", "spent_minor": 5_000 }
         ])
@@ -178,6 +180,7 @@ async fn a_split_spends_on_each_category_it_names(app: Application) {
     assert_eq!(
         week["top_categories"],
         json!([
+            { "category_id": food, "name": "Food", "spent_minor": 6_000 },
             { "category_id": restaurants, "name": "Restaurants", "spent_minor": 4_000 },
             { "category_id": groceries, "name": "Groceries", "spent_minor": 2_000 }
         ])
@@ -260,4 +263,30 @@ async fn an_insight_names_a_currency_and_a_readable_day(app: Application) {
         .await
         .assert_unprocessable()
         .assert_invalid(&["currency"]);
+}
+
+#[laravel::test(app = boot)]
+async fn a_carried_surplus_decides_whether_the_target_is_flagged(app: Application) {
+    let food = category(&app, "Food").await;
+    let groceries = child(&app, "Groceries", food).await;
+    let euros = account(&app, "EUR").await;
+
+    for month in ["2026-11", "2026-12"] {
+        set(&app, groceries, month, 10_000).await;
+    }
+    expense(&app, euros, 4_000, "2026-11-10", Some(groceries)).await;
+    expense(&app, euros, 12_000, "2026-12-05", Some(groceries)).await;
+
+    let own_target = insight(&app, "currency=EUR&as_of=2026-12-20").await;
+    assert_eq!(
+        own_target["over_budget"],
+        json!([
+            { "category_id": food, "name": "Food", "budget_minor": 10_000, "spent_minor": 12_000 },
+            { "category_id": groceries, "name": "Groceries", "budget_minor": 10_000, "spent_minor": 12_000 }
+        ])
+    );
+
+    // November left 6000, which pays for what December went past its own target by.
+    let carried = insight(&app, "currency=EUR&as_of=2026-12-20&rollover=true").await;
+    assert_eq!(carried["over_budget"], json!([]));
 }

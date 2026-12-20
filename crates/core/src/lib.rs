@@ -12,6 +12,7 @@ pub mod merchants;
 pub mod onboarding;
 pub mod ports;
 pub mod secret;
+pub mod spend;
 pub mod transactions;
 pub mod transfers;
 

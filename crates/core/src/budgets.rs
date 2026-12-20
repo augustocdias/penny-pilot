@@ -170,6 +170,13 @@ pub struct DaySpend {
     pub amount_minor: i64,
 }
 
+impl DaySpend {
+    /// Whether the line falls inside the window, both ends counted.
+    pub fn between(&self, from: NaiveDate, to: NaiveDate) -> bool {
+        self.day >= from && self.day <= to
+    }
+}
+
 /// One category as the budget view shows it for the requested month.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BudgetLine {

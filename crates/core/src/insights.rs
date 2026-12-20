@@ -1,11 +1,11 @@
-//! The weekly insight (spec #25, grilling #6): what the accounts of one currency spent over the
-//! seven days ending on a given day, which categories took it, the targets the month has already
-//! gone past and how the month so far compares with the same days of the month before.
+//! The weekly insight (spec #25, story 26): what the accounts of one currency spent over the seven
+//! days ending on a given day, which categories took it, the targets the month has already gone
+//! past and how the month so far compares with the same days of the month before.
 //!
 //! Nothing here is stored: every figure is totalled from the transactions and budgets the caller
-//! already read, so the answer is computed on demand and never pushed (ADR-0012 per currency).
-
-use std::collections::HashMap;
+//! already read, so the answer is computed on demand and never pushed. Amounts stay in one currency
+//! (ADR-0012), and a category is totalled the way the budget view totals it, children included, so
+//! the two surfaces never disagree about a parent.
 
 use chrono::{Datelike, Days, NaiveDate};
 use laravel_currency::Currency;
@@ -15,10 +15,10 @@ use crate::Violation;
 use crate::budgets::{self, Budget, DaySpend, Period, Spend};
 use crate::categories::Category;
 
-/// How many categories the insight names, largest first (grilling #6: the top three).
+/// How many categories the insight names, largest first (the weekly summary: its top three).
 pub const TOP_CATEGORIES: usize = 3;
 
-/// One category the trailing week spent on.
+/// One category the trailing week spent on, its children included.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TopCategory {
     pub category_id: i64,
@@ -26,8 +26,8 @@ pub struct TopCategory {
     pub spent_minor: i64,
 }
 
-/// A target the month has already gone past, as the budget view shows it: the month's target and
-/// what the month recorded against it, without any rollover carry.
+/// A target the month `as_of` falls in has gone past, as the budget view shows it under the same
+/// rollover flag: the month's target and what the month recorded against it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OverBudget {
     pub category_id: i64,
@@ -58,7 +58,8 @@ pub struct Insight {
     pub to: NaiveDate,
     /// Everything the week spent, categorized or not.
     pub spent_minor: i64,
-    /// The categories the week spent most on, largest first, at most [`TOP_CATEGORIES`].
+    /// The categories the week spent most on, largest first, at most [`TOP_CATEGORIES`]. A parent
+    /// carries its children's spend, so this list ranks categories rather than splitting the total.
     pub top_categories: Vec<TopCategory>,
     /// The targets the month of `to` has gone past, furthest past first.
     pub over_budget: Vec<OverBudget>,
@@ -68,46 +69,58 @@ pub struct Insight {
 
 /// Totals the week ending on `as_of`. `categories` are the live ones, `budgets` the targets stored
 /// for `currency` and `spend` the expenses the caller read for those days, so this call reads
-/// nothing else.
+/// nothing else. `rollover` decides whether a target keeps the surplus of earlier months, exactly as
+/// the budget view is asked for it.
 pub fn weekly(
     categories: &[Category],
     budgets: &[Budget],
     spend: &[DaySpend],
     as_of: NaiveDate,
     currency: Currency,
+    rollover: bool,
 ) -> Result<Insight, Violation> {
     let from = as_of
         .checked_sub_days(Days::new(6))
         .ok_or_else(|| Violation::new("as_of", "The week before this day is off the calendar."))?;
+    let period = Period::of(as_of);
 
-    let names: HashMap<i64, &str> = categories
+    let spent_minor = spend
         .iter()
-        .map(|category| (category.id, category.name.as_str()))
-        .collect();
-    let mut totals: HashMap<i64, i64> = HashMap::new();
-    let mut spent_minor = 0i64;
+        .filter(|line| line.between(from, as_of))
+        .fold(0i64, |total, line| total.saturating_add(line.amount_minor));
 
-    for line in spend {
-        if line.day < from || line.day > as_of {
-            continue;
-        }
+    Ok(Insight {
+        currency,
+        from,
+        to: as_of,
+        spent_minor,
+        top_categories: top_categories(categories, spend, from, as_of, period, currency)?,
+        over_budget: over_budget(categories, budgets, spend, period, currency, rollover)?,
+        month: month_spend(spend, as_of),
+    })
+}
 
-        spent_minor = spent_minor.saturating_add(line.amount_minor);
+/// The categories the window spent most on, read from the budget view so a parent carries what its
+/// children spent and the ranking counts the same money once.
+fn top_categories(
+    categories: &[Category],
+    spend: &[DaySpend],
+    from: NaiveDate,
+    to: NaiveDate,
+    period: Period,
+    currency: Currency,
+) -> Result<Vec<TopCategory>, Violation> {
+    let lines = by_category(spend, from, to, period);
+    let view = budgets::view(categories, &[], &lines, period, currency, false)?;
 
-        if let Some(category_id) = line.category_id
-            && names.contains_key(&category_id)
-        {
-            let total = totals.entry(category_id).or_default();
-            *total = total.saturating_add(line.amount_minor);
-        }
-    }
-
-    let mut top_categories: Vec<TopCategory> = totals
+    let mut top_categories: Vec<TopCategory> = view
+        .lines
         .into_iter()
-        .map(|(category_id, spent_minor)| TopCategory {
-            category_id,
-            name: names[&category_id].to_owned(),
-            spent_minor,
+        .filter(|line| line.spent_minor != 0)
+        .map(|line| TopCategory {
+            category_id: line.category_id,
+            name: line.name,
+            spent_minor: line.spent_minor,
         })
         .collect();
     // A tie goes to the lower id, so the same week always answers in the same order.
@@ -119,17 +132,7 @@ pub fn weekly(
     });
     top_categories.truncate(TOP_CATEGORIES);
 
-    let period = Period::of(as_of);
-
-    Ok(Insight {
-        currency,
-        from,
-        to: as_of,
-        spent_minor,
-        top_categories,
-        over_budget: over_budget(categories, budgets, spend, period, currency)?,
-        month: month_spend(spend, as_of),
-    })
+    Ok(top_categories)
 }
 
 /// The targets `period` has gone past, read from the budget view so a parent total and its rollover
@@ -141,19 +144,10 @@ fn over_budget(
     spend: &[DaySpend],
     period: Period,
     currency: Currency,
+    rollover: bool,
 ) -> Result<Vec<OverBudget>, Violation> {
-    let month: Vec<Spend> = spend
-        .iter()
-        .filter(|line| Period::of(line.day) == period)
-        .filter_map(|line| {
-            line.category_id.map(|category_id| Spend {
-                category_id,
-                period,
-                amount_minor: line.amount_minor,
-            })
-        })
-        .collect();
-    let view = budgets::view(categories, budgets, &month, period, currency, false)?;
+    let month = by_category_in(spend, period);
+    let view = budgets::view(categories, budgets, &month, period, currency, rollover)?;
 
     let mut over_budget: Vec<OverBudget> = view
         .lines
@@ -180,7 +174,6 @@ fn over_budget(
 /// Totals the month of `as_of` so far, beside the same days of the month before.
 fn month_spend(spend: &[DaySpend], as_of: NaiveDate) -> MonthSpend {
     let period = Period::of(as_of);
-    let first = period.first_day();
     let previous_period = period.previous();
     let previous_first = previous_period.first_day();
     let previous_last = previous_period.last_day();
@@ -191,22 +184,48 @@ fn month_spend(spend: &[DaySpend], as_of: NaiveDate) -> MonthSpend {
         .map(|day| day.min(previous_last))
         .unwrap_or(previous_last);
 
-    let mut this_month = 0i64;
-    let mut previous_month = 0i64;
+    let mut spent_minor = 0i64;
+    let mut previous_spent_minor = 0i64;
     for line in spend {
-        if line.day >= first && line.day <= as_of {
-            this_month = this_month.saturating_add(line.amount_minor);
-        } else if line.day >= previous_first && line.day <= previous_last_counted {
-            previous_month = previous_month.saturating_add(line.amount_minor);
+        if line.between(period.first_day(), as_of) {
+            spent_minor = spent_minor.saturating_add(line.amount_minor);
+        } else if line.between(previous_first, previous_last_counted) {
+            previous_spent_minor = previous_spent_minor.saturating_add(line.amount_minor);
         }
     }
 
     MonthSpend {
         period,
-        spent_minor: this_month,
+        spent_minor,
         previous_period,
-        previous_spent_minor: previous_month,
+        previous_spent_minor,
     }
+}
+
+/// The window's spend as the budget view reads it: one amount per category it classified.
+fn by_category(spend: &[DaySpend], from: NaiveDate, to: NaiveDate, period: Period) -> Vec<Spend> {
+    spend
+        .iter()
+        .filter(|line| line.between(from, to))
+        .filter_map(|line| category_spend(line, period))
+        .collect()
+}
+
+/// The spend of `period` as the budget view reads it, so only that month's days count.
+fn by_category_in(spend: &[DaySpend], period: Period) -> Vec<Spend> {
+    spend
+        .iter()
+        .filter(|line| Period::of(line.day) == period)
+        .filter_map(|line| category_spend(line, period))
+        .collect()
+}
+
+fn category_spend(line: &DaySpend, period: Period) -> Option<Spend> {
+    line.category_id.map(|category_id| Spend {
+        category_id,
+        period,
+        amount_minor: line.amount_minor,
+    })
 }
 
 #[cfg(test)]
@@ -243,11 +262,16 @@ mod tests {
     }
 
     fn weekly(spend: &[DaySpend], as_of: NaiveDate) -> Insight {
-        with_budgets(&[], spend, as_of)
+        with_budgets(&[], spend, as_of, false)
     }
 
-    fn with_budgets(budgets: &[Budget], spend: &[DaySpend], as_of: NaiveDate) -> Insight {
-        super::weekly(&tree(), budgets, spend, as_of, eur()).expect("a readable week")
+    fn with_budgets(
+        budgets: &[Budget],
+        spend: &[DaySpend],
+        as_of: NaiveDate,
+        rollover: bool,
+    ) -> Insight {
+        super::weekly(&tree(), budgets, spend, as_of, eur(), rollover).expect("a readable week")
     }
 
     fn budget(category_id: i64, period: &str, amount_minor: i64) -> Budget {
@@ -289,6 +313,8 @@ mod tests {
 
         let insight = weekly(&spend, as_of);
 
+        // Food carries what its two children spent, so it ranks with them rather than beside them
+        // at its own 7000, and Transport's 1000 is the week's smallest.
         let names: Vec<(&str, i64)> = insight
             .top_categories
             .iter()
@@ -297,8 +323,8 @@ mod tests {
         assert_eq!(
             names,
             [
+                ("Food", 21_000),
                 ("Restaurants", 9_000),
-                ("Food", 7_000),
                 ("Groceries", 5_000)
             ]
         );
@@ -315,12 +341,13 @@ mod tests {
 
         let insight = weekly(&spend, as_of);
 
+        // Food carries the 2000 Groceries spent, so all three tie on this week's money.
         let ids: Vec<i64> = insight
             .top_categories
             .iter()
             .map(|top| top.category_id)
             .collect();
-        assert_eq!(ids, [2, 4]);
+        assert_eq!(ids, [1, 2, 4]);
     }
 
     #[test]
@@ -363,7 +390,7 @@ mod tests {
             spent(Some(4), day("2026-12-04"), 1_000),
         ];
 
-        let insight = with_budgets(&budgets, &spend, as_of);
+        let insight = with_budgets(&budgets, &spend, as_of, false);
 
         // Food carries its two children's targets and their spend with them, so it is past too.
         let flagged: Vec<(&str, i64, i64)> = insight
@@ -390,7 +417,7 @@ mod tests {
             spent(Some(4), day("2026-12-03"), 900_000),
         ];
 
-        let insight = with_budgets(&budgets, &spend, as_of);
+        let insight = with_budgets(&budgets, &spend, as_of, false);
 
         assert!(insight.over_budget.is_empty());
     }
@@ -401,9 +428,39 @@ mod tests {
         let budgets = [budget(2, "2026-11", 10_000)];
         let spend = [spent(Some(2), day("2026-12-02"), 12_000)];
 
-        let insight = with_budgets(&budgets, &spend, as_of);
+        let insight = with_budgets(&budgets, &spend, as_of, false);
 
         assert!(insight.over_budget.is_empty());
+    }
+
+    #[test]
+    fn a_surplus_carried_in_decides_whether_the_target_is_flagged() {
+        let as_of = day("2026-12-20");
+        let budgets = [budget(2, "2026-11", 10_000), budget(2, "2026-12", 10_000)];
+        let spend = [
+            spent(Some(2), day("2026-11-10"), 4_000),
+            spent(Some(2), day("2026-12-05"), 12_000),
+        ];
+
+        let without_carry = with_budgets(&budgets, &spend, as_of, false);
+        let with_carry = with_budgets(&budgets, &spend, as_of, true);
+
+        // December went 2000 past its own target; November left 6000 to carry against it.
+        let flagged = |insight: &Insight| -> Vec<(String, i64, i64)> {
+            insight
+                .over_budget
+                .iter()
+                .map(|line| (line.name.clone(), line.budget_minor, line.spent_minor))
+                .collect()
+        };
+        assert_eq!(
+            flagged(&without_carry),
+            [
+                ("Food".to_owned(), 10_000, 12_000),
+                ("Groceries".to_owned(), 10_000, 12_000)
+            ]
+        );
+        assert_eq!(flagged(&with_carry), []);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use laravel_currency::Currency;
 use penny_pilot_core::Violation;
 use penny_pilot_core::accounts::Account;
 use penny_pilot_core::budgets::{self, Budget, BudgetView, NewBudget, Period, Spend};
+use penny_pilot_core::spend::expenses;
 use penny_pilot_core::transactions::Transaction;
 use penny_pilot_persistence::accounts::Accounts;
 use penny_pilot_persistence::budgets::Budgets;
@@ -14,7 +15,6 @@ use penny_pilot_persistence::categories::Categories;
 use penny_pilot_persistence::transactions::Transactions;
 
 use crate::error::{ApiError, atomically, refuse};
-use crate::spend::expenses;
 
 /// Writes a monthly target. A category with children takes its total from them, so its own
 /// target would never show and is refused instead of stored.
@@ -125,10 +125,9 @@ fn spend(transactions: &[Transaction], accounts: &[Account], currency: Currency)
             continue;
         };
 
-        let total = totals
+        *totals
             .entry((category_id, Period::of(expense.day)))
-            .or_default();
-        *total = total.saturating_add(expense.amount_minor);
+            .or_default() += expense.amount_minor;
     }
 
     totals
