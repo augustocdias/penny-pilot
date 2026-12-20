@@ -256,15 +256,16 @@ impl AppConfig {
         self.path.as_deref()
     }
 
-    /// Whether the file holds values this process did not boot with, so the running process
-    /// still answers with the old ones until it restarts (ADR-0010). A file that is gone counts
-    /// as a change.
-    pub fn restart_required(&self) -> bool {
-        match (self.path.as_deref(), self.booted.as_deref()) {
-            (Some(path), Some(booted)) => std::fs::read_to_string(path)
+    /// Whether the file at `path` holds values this process did not boot with, so the running
+    /// process still answers with the old ones until it restarts (ADR-0010). A boot from the
+    /// defaults counts as a change once a file exists there, and a file that is gone counts as
+    /// one.
+    pub fn restart_required(&self, path: &Path) -> bool {
+        match self.booted.as_deref() {
+            Some(booted) => std::fs::read_to_string(path)
                 .map(|saved| saved != booted)
                 .unwrap_or(true),
-            _ => false,
+            None => path.exists(),
         }
     }
 

@@ -216,6 +216,44 @@ fn the_queue_concurrency_ceiling_is_four() {
 }
 
 #[test]
+fn a_file_written_after_a_start_without_one_needs_a_restart() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join("config.toml");
+    let config = AppConfig::load(None).expect("the defaults load");
+
+    assert!(
+        !config.restart_required(&path),
+        "no file yet, so nothing the process booted with has changed"
+    );
+
+    std::fs::write(&path, "[model]\nprovider = \"ollama\"\n").expect("the config file");
+
+    assert!(
+        config.restart_required(&path),
+        "the running process still answers with `provider = none`"
+    );
+}
+
+#[test]
+fn a_restart_is_needed_once_the_booted_file_changes_or_goes() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[queue]\nconcurrency = 2\n").expect("the config file");
+    let config = AppConfig::load(Some(&path)).expect("the configuration loads");
+
+    assert!(!config.restart_required(&path), "the file is as it booted");
+
+    std::fs::write(&path, "[queue]\nconcurrency = 3\n").expect("the config file");
+    assert!(config.restart_required(&path), "the file holds a new value");
+
+    std::fs::remove_file(&path).expect("the config file goes");
+    assert!(
+        config.restart_required(&path),
+        "a file that is gone is a change"
+    );
+}
+
+#[test]
 fn a_backup_retention_of_zero_is_refused() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let path = dir.path().join("config.toml");

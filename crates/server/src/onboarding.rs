@@ -68,11 +68,16 @@ pub async fn provider(
 
     edit(&config, |document| {
         let model = section(document, "model")?;
+        let previous = model.get("provider").and_then(Item::as_str);
+        let switched = previous != Some(setup.provider.as_str());
         model["provider"] = value(setup.provider.as_str());
         // A re-submit that leaves the endpoint out keeps the saved one, so changing a model name
-        // never moves the key to the provider's own address.
+        // never moves the key to the provider's own address. A different provider drops it, so
+        // its key never goes to the previous provider's address either.
         if let Some(endpoint) = setup.endpoint.as_deref() {
             model["endpoint"] = value(endpoint);
+        } else if switched {
+            model.remove("endpoint");
         }
         model["classifier_model"] = value(setup.classifier_model.as_str());
         model["reasoning_model"] = value(setup.reasoning_model.as_str());
@@ -206,24 +211,24 @@ fn keep_key(setup: &ProviderSetup, secrets: &Arc<dyn SecretStore>) -> laravel::R
 }
 
 async fn first_run(config: &AppConfig) -> laravel::Result<FirstRun> {
-    let saved = saved_config(config)?;
+    let path = config_file(config);
+    let saved = saved_config(&path)?;
     let accounts = !accounts::service::list().await?.is_empty();
     let provider = provider_configured(&saved);
     let backup = saved.app.backup_dir.is_some();
 
     Ok(FirstRun {
         complete: onboarding::complete(accounts, provider, backup),
-        restart_required: config.restart_required(),
+        restart_required: config.restart_required(&path),
         steps: onboarding::progress(accounts, provider, backup),
     })
 }
 
 /// The configuration the next start reads: the file the wizard writes, not the values this
 /// process booted with (ADR-0010 needs a restart to apply a change).
-fn saved_config(config: &AppConfig) -> laravel::Result<AppConfig> {
-    let path = config_file(config);
+fn saved_config(path: &Path) -> laravel::Result<AppConfig> {
     let loaded = if path.exists() {
-        AppConfig::load(Some(&path))
+        AppConfig::load(Some(path))
     } else {
         AppConfig::load(None)
     };

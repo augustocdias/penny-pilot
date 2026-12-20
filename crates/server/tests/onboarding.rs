@@ -440,3 +440,35 @@ async fn a_step_write_keeps_the_file_mode(app: Application) {
         & 0o777;
     assert_eq!(mode, 0o600);
 }
+
+/// A new provider must not inherit the previous one's endpoint: the new vendor's key would go to
+/// the old address.
+#[laravel::test(app = boot)]
+async fn switching_provider_drops_the_previous_endpoint(app: Application) {
+    app.post("/api/onboarding/provider")
+        .json(json!({
+            "provider": "ollama",
+            "endpoint": "http://127.0.0.1:11434",
+            "classifier_model": "llama3.2",
+            "reasoning_model": "qwen3"
+        }))
+        .await
+        .assert_ok();
+
+    app.post("/api/onboarding/provider")
+        .json(json!({
+            "provider": "openai",
+            "classifier_model": "fast",
+            "reasoning_model": "deep",
+            "api_key": "sk-live-test"
+        }))
+        .await
+        .assert_ok();
+
+    let saved = AppConfig::load(Some(&config(&app).await)).expect("the configuration loads");
+    assert_eq!(saved.model.provider, Provider::Openai);
+    assert_eq!(
+        saved.model.endpoint, None,
+        "the new provider's key must not go to the old provider's address"
+    );
+}
