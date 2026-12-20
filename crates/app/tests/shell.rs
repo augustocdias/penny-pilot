@@ -6,18 +6,38 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext};
 use penny_pilot_adapters::model::Models;
 use penny_pilot_app::config::TOKEN_KEY;
 use penny_pilot_app::ui::ShellView;
 use penny_pilot_app::{Connection, ConnectionConfig, Screen, Shell};
+use penny_pilot_core::Secret;
+use penny_pilot_core::ports::SecretStore;
 use penny_pilot_server::bootstrap::{AppConfig, configure_with};
 use penny_pilot_test_support::{FakeModel, FakeSecretStore};
 
 /// A server with no keychain entry: v1 runs auth mode `none` (ADR-0009).
 fn secrets() -> Arc<FakeSecretStore> {
     Arc::new(FakeSecretStore::default())
+}
+
+/// A keychain that cannot answer, as on Linux without a Secret Service daemon.
+struct LockedKeychain;
+
+impl SecretStore for LockedKeychain {
+    fn get(&self, _key: &str) -> penny_pilot_core::Result<Option<Secret>> {
+        Err(penny_pilot_core::Error::Backend(
+            "Could not connect to D-Bus session bus".to_owned(),
+        ))
+    }
+
+    fn set(&self, _key: &str, _secret: &Secret) -> penny_pilot_core::Result<()> {
+        Err(penny_pilot_core::Error::Backend(
+            "Could not connect to D-Bus session bus".to_owned(),
+        ))
+    }
 }
 
 fn offline_shell() -> Shell {
@@ -107,6 +127,92 @@ fn header(head: &str, name: &str) -> Option<String> {
         .map(|line| line[name.len() + 1..].trim().to_owned())
 }
 
+/// A server that accepts the connection and never answers, then holds it open.
+fn silent_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let address = listener.local_addr().expect("a local address");
+
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("one request");
+        std::thread::park();
+        drop(stream);
+    });
+
+    format!("http://{address}")
+}
+
+#[test]
+fn a_server_that_never_answers_reports_a_timeout_instead_of_freezing_the_launch() {
+    let url = silent_server();
+    let started = Instant::now();
+    let shell = Shell::boot(
+        ConnectionConfig::resolve(Some(url.clone())),
+        secrets().as_ref(),
+    );
+    let elapsed = started.elapsed();
+
+    let Connection::Failed { message } = shell.connection() else {
+        panic!("a silent server cannot be connected to");
+    };
+    assert!(message.contains(&url), "{message}");
+    assert!(message.contains("timed out"), "{message}");
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "boot waited {elapsed:?} for a server that never answers"
+    );
+}
+
+#[test]
+fn a_keychain_error_connects_without_a_token_and_keeps_the_warning() {
+    let url = running_server();
+    let shell = Shell::boot(ConnectionConfig::resolve(Some(url)), &LockedKeychain);
+
+    let Connection::Connected { auth_mode, warning } = shell.connection() else {
+        panic!("a healthy server connects even when the keychain does not answer");
+    };
+    assert_eq!(auth_mode, "none");
+    let warning = warning
+        .as_deref()
+        .expect("the keychain failure is carried as a warning");
+    assert!(warning.contains("D-Bus"), "{warning}");
+}
+
+#[test]
+fn a_token_stored_with_a_trailing_newline_is_trimmed() {
+    let (url, requests) = stub_server(200, r#"{"auth_mode":"none"}"#);
+    let secrets = FakeSecretStore::with(TOKEN_KEY, "sk-desktop\n");
+    let shell = Shell::boot(ConnectionConfig::resolve(Some(url)), secrets.as_ref());
+
+    assert_eq!(
+        shell.connection(),
+        &Connection::Connected {
+            auth_mode: "none".to_owned(),
+            warning: None,
+        }
+    );
+    assert_eq!(
+        header(&requests.recv().expect("the request"), "authorization").as_deref(),
+        Some("Bearer sk-desktop")
+    );
+}
+
+#[test]
+fn a_token_that_cannot_be_a_header_names_the_problem() {
+    let secrets = FakeSecretStore::with(TOKEN_KEY, "töken-42");
+    // Port 9 refuses connections, so a request would fail with a transport error, not this.
+    let shell = Shell::boot(
+        ConnectionConfig::resolve(Some("http://127.0.0.1:9".to_owned())),
+        secrets.as_ref(),
+    );
+
+    assert_eq!(
+        shell.connection(),
+        &Connection::Failed {
+            message: "the stored token is not a valid HTTP header value".to_owned()
+        }
+    );
+}
+
 #[test]
 fn the_shell_connects_to_the_running_server() {
     let url = running_server();
@@ -115,7 +221,8 @@ fn the_shell_connects_to_the_running_server() {
     assert_eq!(
         shell.connection(),
         &Connection::Connected {
-            auth_mode: "none".to_owned()
+            auth_mode: "none".to_owned(),
+            warning: None,
         }
     );
 }
@@ -129,7 +236,8 @@ fn the_bearer_token_comes_from_the_keychain() {
     assert_eq!(
         shell.connection(),
         &Connection::Connected {
-            auth_mode: "none".to_owned()
+            auth_mode: "none".to_owned(),
+            warning: None,
         }
     );
     assert_eq!(

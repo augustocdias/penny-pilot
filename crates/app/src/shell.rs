@@ -10,9 +10,13 @@ use crate::screens::Screen;
 /// Whether the configured server answered on boot (acceptance: the app connects).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Connection {
-    /// Discovery answered; `auth_mode` is what the server expects (ADR-0009).
-    Connected { auth_mode: String },
-    /// The server or the keychain did not answer. The shell stays usable and shows why.
+    /// Discovery answered; `auth_mode` is what the server expects (ADR-0009). A missing or
+    /// locked keychain leaves `warning` set and the connection made without a token.
+    Connected {
+        auth_mode: String,
+        warning: Option<String>,
+    },
+    /// The server did not answer. The shell stays usable and shows why.
     Failed { message: String },
 }
 
@@ -50,21 +54,14 @@ impl Shell {
     pub fn show(&mut self, screen: Screen) {
         self.screen = screen;
     }
-
-    /// Try the configured server again, as the window's retry does.
-    pub fn retry(&mut self, secrets: &dyn SecretStore) {
-        self.connection = connect(&self.config, secrets);
-    }
 }
 
 fn connect(config: &ConnectionConfig, secrets: &dyn SecretStore) -> Connection {
-    let token = match secrets.get(TOKEN_KEY) {
-        Ok(token) => token.map(|secret| secret.expose().to_owned()),
-        Err(error) => {
-            return Connection::Failed {
-                message: error.to_string(),
-            };
-        }
+    // v1 runs auth mode `none` (ADR-0009) and nothing writes `api_token`, so an unavailable
+    // keychain costs the token, not the connection.
+    let (token, warning) = match secrets.get(TOKEN_KEY) {
+        Ok(token) => (token.map(|secret| secret.expose().to_owned()), None),
+        Err(error) => (None, Some(format!("continuing without a token: {error}"))),
     };
 
     let client = match Client::new(&config.server_url, token) {
@@ -79,6 +76,7 @@ fn connect(config: &ConnectionConfig, secrets: &dyn SecretStore) -> Connection {
     match client.discovery() {
         Ok(discovery) => Connection::Connected {
             auth_mode: discovery.auth_mode,
+            warning,
         },
         Err(error) => Connection::Failed {
             message: error.to_string(),

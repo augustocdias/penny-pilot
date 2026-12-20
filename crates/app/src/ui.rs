@@ -23,16 +23,13 @@ impl ShellView {
     }
 
     fn status(&self) -> String {
+        let url = self.shell.server_url();
         match self.shell.connection() {
-            Connection::Connected { auth_mode } => {
-                format!(
-                    "{} — connected, auth mode {auth_mode}",
-                    self.shell.server_url()
-                )
-            }
-            Connection::Failed { message } => {
-                format!("{} — {message}", self.shell.server_url())
-            }
+            Connection::Connected { auth_mode, warning } => match warning {
+                Some(warning) => format!("{url} — connected, auth mode {auth_mode} — {warning}"),
+                None => format!("{url} — connected, auth mode {auth_mode}"),
+            },
+            Connection::Failed { message } => format!("{url} — {message}"),
         }
     }
 }
