@@ -6,7 +6,7 @@
 //! the operation and the last its parameters (GLOSSARY.md), so the mapping lives here.
 
 use laravel::db::{self, col, values};
-use penny_pilot_core::approvals::{Approval, Decision};
+use penny_pilot_core::approvals::{Approval, Decision, expires_at};
 
 const COLUMNS: [&str; 8] = [
     "id",
@@ -120,29 +120,31 @@ impl Approvals {
         Ok(())
     }
 
-    /// Puts a decision the window closed back in the queue under its client key, so the same
-    /// source event can be proposed again instead of being stuck behind a dead approval.
+    /// Puts an approval whose window closed back in the queue under its client key, so the same
+    /// source event can be proposed again instead of being stuck behind a dead approval. A row
+    /// somebody already decided is left alone, and the report says whether this call reopened it.
     pub async fn reopen(
         &self,
         id: i64,
         entity_id: Option<i64>,
         parameters: &str,
-        created_at: i64,
-        expires_at: i64,
-    ) -> laravel::Result<()> {
-        db::table("pending_approval")
+        now: i64,
+    ) -> laravel::Result<bool> {
+        let closes_at = expires_at(now);
+        let reopened = db::table("pending_approval")
             .filter(col("id").eq(id))
+            .filter(col("decision").is_null())
+            .filter(col("expires_at").le(now))
             .update(values! {
                 entity_id: entity_id,
                 proposed: parameters,
-                decision: None::<String>,
                 result: None::<String>,
-                created_at: created_at,
-                expires_at: expires_at
+                created_at: now,
+                expires_at: closes_at
             })
             .await?;
 
-        Ok(())
+        Ok(reopened > 0)
     }
 }
 

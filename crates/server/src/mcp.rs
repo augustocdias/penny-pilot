@@ -169,7 +169,8 @@ async fn call(config: &AppConfig, name: &str, arguments: Value) -> Value {
 /// Stores a `confirm` operation in the approval queue and answers the id the agent retries with.
 /// The same client key reuses the approval it already queued, so a duplicate request does not ask
 /// the human twice; an approval somebody already released runs, and one whose window closed is
-/// proposed again rather than leaving the key stuck behind a dead row.
+/// proposed again rather than leaving the key stuck behind a dead row. A denied key stays refused:
+/// asking again needs a fresh key, which lands as a proposal of its own.
 async fn propose(
     config: &AppConfig,
     tool: &Tool,
@@ -187,26 +188,25 @@ async fn propose(
         };
 
         if let Some(approval) = queued {
-            match approval.state(created_at) {
-                ApprovalState::Approved => return retry(config, tool, approval.id).await,
-                ApprovalState::Pending => return waiting(&approval, created_at),
-                ApprovalState::Expired | ApprovalState::Denied => {
-                    if let Err(error) = Approvals
-                        .reopen(
-                            approval.id,
-                            entity_id,
-                            &arguments.to_string(),
-                            created_at,
-                            expires_at,
-                        )
-                        .await
-                    {
-                        return refused(error.to_string());
-                    }
-
-                    return needs_approval(approval.id, expires_at);
-                }
-            }
+            return match approval.state(created_at) {
+                ApprovalState::Approved => retry(config, tool, approval.id).await,
+                ApprovalState::Pending => waiting(&approval, created_at),
+                ApprovalState::Denied => refused(format!(
+                    "Approval {} was denied, so `{}` did not run. Call it again with a new \
+                     idempotency key to propose it as its own approval.",
+                    approval.id, tool.name
+                )),
+                ApprovalState::Expired => match Approvals
+                    .reopen(approval.id, entity_id, &arguments.to_string(), created_at)
+                    .await
+                {
+                    Ok(true) => needs_approval(approval.id, expires_at),
+                    // Another request moved the row on: a decision landed, or a concurrent retry
+                    // reopened it first. Answer what the row says now rather than overwriting it.
+                    Ok(false) => retry(config, tool, approval.id).await,
+                    Err(error) => refused(error.to_string()),
+                },
+            };
         }
     }
 
@@ -618,44 +618,53 @@ fn schema(name: &str) -> Value {
             &["id"],
             Trust::Confirm,
         ),
-        "categories.create" => object(
+        "categories.create" => write(
             json!({
                 "name": { "type": "string" },
                 "parent_id": { "type": "integer" },
             }),
             &["name"],
+            Trust::Autonomous,
         ),
-        "categories.update" => object(
+        "categories.update" => write(
             json!({
                 "id": { "type": "integer" },
                 "name": { "type": "string" },
                 "parent_id": { "type": ["integer", "null"] },
             }),
             &["id"],
+            Trust::Autonomous,
         ),
-        "merchants.create" => object(json!({ "name": { "type": "string" } }), &["name"]),
+        "merchants.create" => write(
+            json!({ "name": { "type": "string" } }),
+            &["name"],
+            Trust::Autonomous,
+        ),
         "merchants.resolve" => object(json!({ "text": { "type": "string" } }), &["text"]),
-        "merchants.patterns.create" => object(
+        "merchants.patterns.create" => write(
             json!({
                 "id": { "type": "integer" },
                 "pattern": { "type": "string" },
             }),
             &["id", "pattern"],
+            Trust::Autonomous,
         ),
-        "merchants.patterns.update" => object(
+        "merchants.patterns.update" => write(
             json!({
                 "id": { "type": "integer" },
                 "pattern_id": { "type": "integer" },
                 "pattern": { "type": "string" },
             }),
             &["id", "pattern_id", "pattern"],
+            Trust::Autonomous,
         ),
-        "merchants.rule.save" => object(
+        "merchants.rule.save" => write(
             json!({
                 "id": { "type": "integer" },
                 "category_id": { "type": "integer" },
             }),
             &["id", "category_id"],
+            Trust::Autonomous,
         ),
         "transactions.create" => write(
             transaction_fields(),
@@ -820,13 +829,30 @@ mod tests {
 
     #[test]
     fn a_mutating_tool_accepts_a_client_key_and_a_confirm_tool_an_approval_id() {
-        let create = schema("transactions.create");
-        let transfer = schema("transfers.create");
+        for tool in agent::exposed() {
+            let schema = schema(tool.name);
+            let key = &schema["properties"]["idempotency_key"];
 
-        assert!(create["properties"]["idempotency_key"].is_object());
-        assert!(create["properties"]["approval_id"].is_null());
-        assert!(transfer["properties"]["idempotency_key"].is_object());
-        assert!(transfer["properties"]["approval_id"].is_object());
-        assert!(schema("accounts.list")["properties"]["idempotency_key"].is_null());
+            if tool.read_only {
+                assert!(
+                    key.is_null(),
+                    "{} is read-only, so it takes no key",
+                    tool.name
+                );
+                continue;
+            }
+
+            assert!(
+                key.is_object(),
+                "{} mutates, so its schema declares the client key it honours",
+                tool.name
+            );
+            assert_eq!(
+                schema["properties"]["approval_id"].is_object(),
+                tool.trust == Trust::Confirm,
+                "{} advertises an approval id exactly when it is `confirm`",
+                tool.name
+            );
+        }
     }
 }

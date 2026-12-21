@@ -302,6 +302,62 @@ async fn a_denied_operation_never_runs(app: Application) {
 }
 
 #[laravel::test(app = boot)]
+async fn a_denied_key_stays_refused_and_a_fresh_key_queues_its_own_proposal(app: Application) {
+    let food = food(&app).await;
+    let arguments = json!({
+        "category_id": food,
+        "period": "2026-12",
+        "amount_minor": 50_000,
+        "currency": "EUR",
+        "idempotency_key": "budget-2026-12"
+    });
+
+    let proposed = call(&app, "budgets.set", arguments.clone()).await;
+    let id = approval_id(&proposed);
+    app.post(format!("/api/approvals/{id}/deny"))
+        .await
+        .assert_ok();
+
+    let mut larger = arguments.clone();
+    larger["amount_minor"] = json!(999_999);
+    let again = call(&app, "budgets.set", larger).await;
+
+    assert_eq!(
+        again["isError"], true,
+        "a denied key stays refused: {again}"
+    );
+    let queued = app.get("/api/approvals").await.assert_ok().json();
+    let queued = queued.as_array().expect("the approval queue");
+    assert_eq!(queued.len(), 1, "the denied key queues no second approval");
+    assert_eq!(queued[0]["id"], id);
+    assert_eq!(queued[0]["state"], "denied");
+    assert_eq!(
+        queued[0]["parameters"]["amount_minor"], 50_000,
+        "the human's refusal is not rewritten with the caller's new amount"
+    );
+
+    // A fresh key is how the agent asks again, and it lands as a separate proposal.
+    let mut fresh = arguments.clone();
+    fresh["amount_minor"] = json!(60_000);
+    fresh["idempotency_key"] = json!("budget-2026-12-again");
+    let third = call(&app, "budgets.set", fresh).await;
+    let fresh_id = approval_id(&third);
+
+    assert_ne!(fresh_id, id, "a fresh key queues its own row");
+    assert_eq!(
+        app.get("/api/approvals")
+            .await
+            .assert_ok()
+            .json()
+            .as_array()
+            .expect("the approval queue")
+            .len(),
+        2
+    );
+    app.assert_database_count("budget", 0).await;
+}
+
+#[laravel::test(app = boot)]
 async fn an_expired_proposal_is_proposed_again_by_the_same_client_key(app: Application) {
     let food = food(&app).await;
     let arguments = json!({
