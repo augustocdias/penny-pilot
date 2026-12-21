@@ -17,6 +17,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
                 .references("category");
             table.string("period");
             table.big_integer("amount_minor");
+            // When the condition fired, so a webhook body dates the event it reports.
+            table.big_integer("fired_at");
             table.big_integer("read_at").nullable();
             table.big_integer("dismissed_at").nullable();
             table.string("webhook_status");

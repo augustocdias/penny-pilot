@@ -1,6 +1,6 @@
 //! Alert use-cases shared by the HTTP handlers, the `alerts:run` command and, later, the MCP tools
-//! (ADR-0013). A condition is computed from the rows already stored, stored once per subject and
-//! month, and — when the user configured a webhook — queued for one post per attempt (spec #25).
+//! (ADR-0013). A condition is computed from the rows already stored and stored once per subject and
+//! month; when the user configured a webhook, it is queued for one post per attempt (spec #25).
 
 use chrono::{Days, Months, NaiveDate};
 use laravel_currency::Currency;
@@ -34,23 +34,16 @@ pub async fn update(
     dismissed: Option<bool>,
 ) -> Result<Alert, ApiError> {
     let now = stamp();
-    let mut alert = Alerts.find(id).await?.ok_or(ApiError::Missing)?;
+    let alert = Alerts.find(id).await?.ok_or(ApiError::Missing)?;
 
-    if let Some(read) = read {
-        alert = Alerts
-            .set_read(id, read.then_some(now))
-            .await?
-            .ok_or(ApiError::Missing)?;
-    }
-
-    if let Some(dismissed) = dismissed {
-        alert = Alerts
-            .set_dismissed(id, dismissed.then_some(now))
-            .await?
-            .ok_or(ApiError::Missing)?;
-    }
-
-    Ok(alert)
+    Alerts
+        .set_state(
+            id,
+            read.map_or(alert.read_at, |read| read.then_some(now)),
+            dismissed.map_or(alert.dismissed_at, |dismissed| dismissed.then_some(now)),
+        )
+        .await?
+        .ok_or(ApiError::Missing)
 }
 
 /// The conditions one saved expense puts its categories in: past the month's target, approaching it,
@@ -113,7 +106,8 @@ async fn unusual(
 }
 
 /// The conditions no request can trigger: a scheduled transaction due within the lead time (story
-/// 27). `today` is the day the run counts from, so a test moves the clock instead of waiting.
+/// 27), plus the posts a lost dispatch left waiting. `today` is the day the run counts from, so a
+/// test moves the clock instead of waiting.
 pub async fn run(today: NaiveDate) -> Result<Vec<Alert>, ApiError> {
     let to = today
         .checked_add_days(Days::new(alerts::LEAD_DAYS as u64))
@@ -121,7 +115,23 @@ pub async fn run(today: NaiveDate) -> Result<Vec<Alert>, ApiError> {
     let occurrences = scheduled::upcoming(&ScheduledTransactions.list().await?, today, to)
         .map_err(ApiError::invalid)?;
 
-    create_all(alerts::upcoming_alerts(&occurrences, today)).await
+    let created = create_all(alerts::upcoming_alerts(&occurrences, today)).await?;
+    queue_unposted().await?;
+
+    Ok(created)
+}
+
+/// Queues the post of every alert still waiting for its first attempt. The queue is durable, so this
+/// only catches the alert whose dispatch with the request that fired it was lost; an alert whose job
+/// is still queued is offered to its worker twice, and the second run answers `sent` and stops.
+async fn queue_unposted() -> Result<(), ApiError> {
+    for id in Alerts.unattempted().await? {
+        if let Some(alert) = Alerts.find(id).await? {
+            jobs::enqueue(&alert).await;
+        }
+    }
+
+    Ok(())
 }
 
 /// Stores every condition that fired, skipping one that already fired for the same subject and
@@ -139,7 +149,7 @@ async fn create_all(fired: Vec<NewAlert>) -> Result<Vec<Alert>, ApiError> {
 
     let mut created = Vec::new();
     for alert in fired {
-        let Some(stored) = Alerts.create(&alert, &delivery).await? else {
+        let Some(stored) = Alerts.create(&alert, &delivery, stamp()).await? else {
             continue;
         };
 
@@ -160,8 +170,9 @@ pub async fn deliver(
     alert: &Alert,
     webhooks: &[Webhook],
 ) -> Result<(), String> {
+    let body = alert.webhook_body();
     for webhook in webhooks {
-        sender.send(&webhook.url, alert).await?;
+        sender.send(&webhook.url, &body).await?;
     }
 
     Ok(())

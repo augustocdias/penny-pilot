@@ -21,8 +21,8 @@ pub struct NewWebhook {
 impl NewWebhook {
     /// Only an `http` or `https` address with a host is a webhook.
     ///
-    /// limit: the scheme and host are checked, not the whole URL; revisit when the webhook sender
-    /// lands with #41 and parses it.
+    /// limit: the scheme and host are checked, not the whole URL; an address this version stores but
+    /// cannot parse is refused by the post, which spends the alert's attempts on it.
     pub fn validate(self) -> Result<Self, Violation> {
         let address = self
             .url

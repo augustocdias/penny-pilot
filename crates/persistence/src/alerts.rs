@@ -31,12 +31,13 @@ impl Alerts {
         row.map(stored).transpose()
     }
 
-    /// Stores the alert, or answers `None` when that condition already fired for the same subject
-    /// and month, so a caller can tell a new alert from a repeated one.
+    /// Stores the alert, or answers `None` when that condition already fired for the same subject,
+    /// currency and month, so a caller can tell a new alert from a repeated one.
     pub async fn create(
         &self,
         alert: &NewAlert,
         delivery: &Delivery,
+        fired_at: i64,
     ) -> laravel::Result<Option<Alert>> {
         let kind = alert.kind.as_str();
         let key = alert.key();
@@ -48,8 +49,8 @@ impl Alerts {
         let attempts = delivery.attempts;
 
         let inserted = db::query!(
-            "INSERT OR IGNORE INTO alert (kind, dedupe_key, currency, category_id, period, amount_minor, webhook_status, webhook_attempts, created_at, updated_at) \
-             VALUES ({kind}, {key}, {currency}, {category_id}, {period}, {amount_minor}, {status}, {attempts}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            "INSERT OR IGNORE INTO alert (kind, dedupe_key, currency, category_id, period, amount_minor, fired_at, webhook_status, webhook_attempts, created_at, updated_at) \
+             VALUES ({kind}, {key}, {currency}, {category_id}, {period}, {amount_minor}, {fired_at}, {status}, {attempts}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
         )
         .statement()
         .await?
@@ -68,10 +69,15 @@ impl Alerts {
         row.map(stored).transpose()
     }
 
-    /// When the user read the alert, or `None` to mark it unread again.
-    pub async fn set_read(&self, id: i64, at: Option<i64>) -> laravel::Result<Option<Alert>> {
+    /// The read and dismiss stamps the user gave the alert, each `None` to clear it again.
+    pub async fn set_state(
+        &self,
+        id: i64,
+        read_at: Option<i64>,
+        dismissed_at: Option<i64>,
+    ) -> laravel::Result<Option<Alert>> {
         let updated = db::query!(
-            "UPDATE alert SET read_at = {at}, updated_at = CURRENT_TIMESTAMP WHERE id = {id}"
+            "UPDATE alert SET read_at = {read_at}, dismissed_at = {dismissed_at}, updated_at = CURRENT_TIMESTAMP WHERE id = {id}"
         )
         .statement()
         .await?
@@ -84,20 +90,18 @@ impl Alerts {
         self.find(id).await
     }
 
-    /// When the user dismissed the alert, or `None` to bring it back.
-    pub async fn set_dismissed(&self, id: i64, at: Option<i64>) -> laravel::Result<Option<Alert>> {
-        let updated = db::query!(
-            "UPDATE alert SET dismissed_at = {at}, updated_at = CURRENT_TIMESTAMP WHERE id = {id}"
-        )
-        .statement()
-        .await?
-        .rows_affected();
+    /// The alerts still waiting for their first post, so a run can queue the ones whose dispatch with
+    /// the request that fired them never reached a worker.
+    pub async fn unattempted(&self) -> laravel::Result<Vec<i64>> {
+        let rows = db::table("alert")
+            .select(["id"])
+            .filter(col("webhook_status").eq(WebhookStatus::Pending.as_str()))
+            .filter(col("webhook_attempts").eq(0))
+            .order_by("id")
+            .get::<(i64,)>()
+            .await?;
 
-        if updated == 0 {
-            return Ok(None);
-        }
-
-        self.find(id).await
+        Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
     /// Counts one post attempt and keeps why the last one failed, so the alert carries its own
@@ -145,13 +149,14 @@ impl Alerts {
     }
 }
 
-const COLUMNS: [&str; 11] = [
+const COLUMNS: [&str; 12] = [
     "id",
     "kind",
     "currency",
     "category_id",
     "period",
     "amount_minor",
+    "fired_at",
     "read_at",
     "dismissed_at",
     "webhook_status",
@@ -165,6 +170,7 @@ type Stored = (
     String,
     Option<i64>,
     String,
+    i64,
     i64,
     Option<i64>,
     Option<i64>,
@@ -183,6 +189,7 @@ fn stored(row: Stored) -> laravel::Result<Alert> {
         category_id,
         period,
         amount_minor,
+        fired_at,
         read_at,
         dismissed_at,
         status,
@@ -198,6 +205,7 @@ fn stored(row: Stored) -> laravel::Result<Alert> {
         category_id,
         period: Period::parse(&period)?,
         amount_minor,
+        fired_at,
         read_at,
         dismissed_at,
         webhook: Delivery {

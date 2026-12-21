@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use laravel::Application;
+use laravel::db;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use penny_pilot_adapters::model::Models;
 use penny_pilot_core::ports::SecretStore;
 use penny_pilot_server::bootstrap::{AppConfig, configure_with};
-use penny_pilot_test_support::FakeSecretStore;
+use penny_pilot_test_support::{FakeModel, FakeSecretStore};
 
 const CONFIG: &str = r#"
 [app]
@@ -26,6 +27,15 @@ provider = "none"
 "#;
 
 fn boot() -> Application {
+    boot_in(Models::default())
+}
+
+/// The same boot with a classifier, so a saved transaction can be categorized by the worker.
+fn boot_with_a_model() -> Application {
+    boot_in(Models::with_classifier(FakeModel::new("Food", 0.9)))
+}
+
+fn boot_in(models: Models) -> Application {
     // Leaked on purpose: the application and its SQLite file outlive this call.
     let dir = tempfile::tempdir().expect("a temp dir").keep();
     let database = dir.join("penny-pilot.sqlite");
@@ -36,7 +46,7 @@ fn boot() -> Application {
     let config = AppConfig::load(Some(&config_path)).expect("the configuration loads");
     let secrets: Arc<dyn SecretStore> = FakeSecretStore::with("unused_api_key", "unused");
 
-    configure_with(config, Models::default(), secrets, &dir)
+    configure_with(config, models, secrets, &dir)
         .expect("the application builds")
         .for_testing(&dir)
         .refresh_database()
@@ -387,6 +397,67 @@ async fn the_daily_run_announces_the_rules_due_within_three_days(app: Applicatio
     app.assert_database_count("alert", 2).await;
 }
 
+#[laravel::test(app = boot_with_a_model)]
+async fn an_expense_the_worker_categorizes_fires_its_budget_alert(app: Application) {
+    let everyday = account(&app).await;
+    let food = category(&app, "Food").await;
+    set_budget(&app, food, 10_000).await;
+
+    // Saved without a category, so nothing counts against the target yet.
+    app.post("/api/transactions")
+        .json(json!({
+            "type": "expense",
+            "amount_minor": 12_000,
+            "occurred_at": "2026-12-05",
+            "account_id": everyday,
+            "note": "STARBUCKS #04728"
+        }))
+        .await
+        .assert_created();
+    assert!(alert_list(&app).await.is_empty());
+
+    app.command("queue:work --stop-when-empty")
+        .await
+        .assert_successful();
+
+    let alerts = alert_list(&app).await;
+    assert_eq!(alerts.len(), 1, "the category the worker assigned counts");
+    assert_eq!(alerts[0]["kind"], "over_budget");
+    assert_eq!(alerts[0]["category_id"], food);
+}
+
+#[laravel::test(app = boot)]
+async fn the_daily_run_queues_a_post_whose_dispatch_was_lost(app: Application) {
+    let receiver = Receiver::start(200);
+    let everyday = account(&app).await;
+    let food = category(&app, "Food").await;
+    set_budget(&app, food, 10_000).await;
+
+    app.post("/api/webhooks")
+        .json(json!({ "url": receiver.url }))
+        .await
+        .assert_created();
+
+    expense(&app, everyday, food, 12_000, "2026-12-05").await;
+
+    // What a failed enqueue leaves behind: the alert, and no job to post it.
+    db::query!("DELETE FROM jobs")
+        .statement()
+        .await
+        .expect("the queued post is dropped");
+    assert_eq!(alert_list(&app).await[0]["webhook"]["status"], "pending");
+
+    app.command("alerts:run").await.assert_successful();
+    app.command("queue:work --stop-when-empty")
+        .await
+        .assert_successful();
+
+    assert_eq!(receiver.posts(), 1);
+    let alerts = alert_list(&app).await;
+    assert_eq!(alerts[0]["webhook"]["status"], "sent");
+    assert_eq!(alerts[0]["webhook"]["attempts"], 1);
+}
+
 #[laravel::test(app = boot)]
 async fn the_webhook_receives_the_alert_once_the_worker_runs(app: Application) {
     let receiver = Receiver::start(200);
@@ -415,10 +486,16 @@ async fn the_webhook_receives_the_alert_once_the_worker_runs(app: Application) {
     assert_eq!(alerts[0]["webhook"]["attempts"], 1);
     assert_eq!(receiver.posts(), 1);
 
+    // The body names the event and when it fired (GLOSSARY *Webhook*), and keeps the delivery state
+    // the app holds for itself out of it.
     let body = receiver.bodies().remove(0);
-    assert_eq!(body["kind"], "over_budget");
-    assert_eq!(body["id"], alerts[0]["id"]);
+    assert_eq!(body["event"], "over_budget");
+    assert_eq!(body["alert_id"], alerts[0]["id"]);
+    assert_eq!(body["category_id"], food);
+    assert_eq!(body["currency"], "EUR");
     assert_eq!(body["amount_minor"], 12_000);
+    assert_eq!(body["fired_at"], alerts[0]["fired_at"]);
+    assert!(body.get("webhook").is_none());
 }
 
 #[laravel::test(app = boot)]
@@ -435,19 +512,32 @@ async fn a_refused_post_is_retried_on_the_policy_and_then_marks_the_alert_failed
 
     expense(&app, everyday, food, 12_000, "2026-12-05").await;
 
-    // The default policy: five attempts, waiting 30s, 1m, 5m and 15m between them.
-    for (waited, attempts) in [(0, 1), (30, 2), (60, 3), (300, 4), (900, 5)] {
+    // The default policy: five attempts, waiting 30s, 1m, 5m and 15m between them. Each wait is
+    // pinned from both ends, so a shorter or a constant backoff fails the test.
+    let mut attempts = 0;
+    for waited in [0, 30, 60, 300, 900] {
         if waited > 0 {
-            app.travel(Duration::from_secs(waited));
+            app.travel(Duration::from_secs(waited - 1));
+            app.command("queue:work --stop-when-empty")
+                .await
+                .assert_successful();
+            assert_eq!(
+                receiver.posts(),
+                attempts,
+                "the job waits the policy's {waited}s before its next attempt"
+            );
+
+            app.travel(1.second());
         }
 
         app.command("queue:work --stop-when-empty")
             .await
             .assert_successful();
 
+        attempts += 1;
         let alerts = alert_list(&app).await;
         assert_eq!(alerts[0]["webhook"]["attempts"], attempts);
-        assert_eq!(receiver.posts(), attempts as usize);
+        assert_eq!(receiver.posts(), attempts);
     }
 
     let alerts = alert_list(&app).await;
@@ -459,6 +549,7 @@ async fn a_refused_post_is_retried_on_the_policy_and_then_marks_the_alert_failed
         "the failure keeps why the receiver refused it"
     );
     app.assert_database_empty("jobs").await;
+    app.assert_database_count("failed_jobs", 1).await;
 
     // Nothing left to retry: the failed alert stays as it is.
     app.travel(1.hours());

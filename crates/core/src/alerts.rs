@@ -1,6 +1,6 @@
 //! Alerts (spec #25, stories 27 and 29): the four conditions worth surfacing, each fired once per
-//! period. A condition is about one subject — the category of a budget, the occurrence of a
-//! scheduled rule — so the same subject firing again in the same period is the same alert and is
+//! period. A condition is about one subject, the category of a budget or the occurrence of a
+//! scheduled rule, so the same subject firing again in the same period is the same alert and is
 //! stored once. Read and dismiss state belong to the alert; sending it to a webhook is a delivery
 //! the app retries (story 28).
 
@@ -70,11 +70,14 @@ pub struct NewAlert {
 }
 
 impl NewAlert {
-    /// What the database holds unique, so a condition fires once per subject per period.
+    /// What the database holds unique, so a condition fires once per subject, currency and period.
+    /// The currency belongs in it: two accounts of different currencies spend on one category, and
+    /// each of them can pass its own target in the same month (ADR-0012).
     pub fn key(&self) -> String {
         format!(
-            "{}:{}:{}",
+            "{}:{}:{}:{}",
             self.kind.as_str(),
+            self.currency.code(),
             self.subject,
             self.period.as_key()
         )
@@ -90,11 +93,40 @@ pub struct Alert {
     pub category_id: Option<i64>,
     pub period: Period,
     pub amount_minor: i64,
+    /// When the condition fired, in the Unix seconds every stored timestamp uses.
+    pub fired_at: i64,
     /// When the user read it; `None` while it is unread.
     pub read_at: Option<i64>,
     /// When the user dismissed it; `None` while it is undismissed.
     pub dismissed_at: Option<i64>,
     pub webhook: Delivery,
+}
+
+impl Alert {
+    /// The JSON body one webhook post carries (GLOSSARY *Webhook*): the event, the alert it belongs
+    /// to, what it is about, and when it fired.
+    pub fn webhook_body(&self) -> WebhookBody {
+        WebhookBody {
+            event: self.kind.as_str(),
+            alert_id: self.id,
+            category_id: self.category_id,
+            currency: self.currency,
+            amount_minor: self.amount_minor,
+            fired_at: self.fired_at,
+        }
+    }
+}
+
+/// What a webhook receives for one alert. It stays separate from [`Alert`] so the delivery state the
+/// app keeps for itself is not posted back to the receiver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebhookBody {
+    pub event: &'static str,
+    pub alert_id: i64,
+    pub category_id: Option<i64>,
+    pub currency: Currency,
+    pub amount_minor: i64,
+    pub fired_at: i64,
 }
 
 /// How far the optional webhook post for one alert got (story 28).
@@ -166,7 +198,7 @@ impl WebhookStatus {
 
 /// The budget conditions `view` reports: a category past its target spent is over budget, and one
 /// that spent at least [`APPROACHING_PERCENT`] of it is approaching it. Only a leaf carries a target
-/// of its own — a parent's total is the sum of its children's — so a parent never reports one.
+/// of its own, because a parent's total is the sum of its children's, so a parent never reports one.
 pub fn budget_alerts(categories: &[Category], view: &BudgetView) -> Vec<NewAlert> {
     view.lines
         .iter()
@@ -201,26 +233,27 @@ pub fn budget_alerts(categories: &[Category], view: &BudgetView) -> Vec<NewAlert
 
 /// Whether one expense is far larger than its category's recent months (story 27). `trailing` holds
 /// the category's monthly totals for the three months before it, so the average is their sum over
-/// those three months. A category with no history at all cannot be unusual by the multiplier, so
-/// before then only a configured absolute threshold can flag it (spec #25).
+/// those three months. A category needs three months of spend behind it before the multiplier can
+/// judge it: until then only a configured absolute threshold can flag one (spec #25, GLOSSARY
+/// *Unusual large spend*).
 pub fn unusual_spend(
     line: &Spend,
     trailing: &[Spend],
     currency: Currency,
     config: &RuntimeConfig,
 ) -> Option<NewAlert> {
-    let history: i64 = trailing
+    let months: Vec<i64> = trailing
         .iter()
         .filter(|month| month.category_id == line.category_id && month.period < line.period)
         .map(|month| month.amount_minor)
-        .sum();
+        .collect();
 
-    let unusual = if history == 0 {
+    let unusual = if months.len() < 3 {
         config
             .unusual_spend_threshold_minor
             .is_some_and(|threshold| line.amount_minor > threshold)
     } else {
-        let average = history as f64 / 3.0;
+        let average = months.iter().sum::<i64>() as f64 / 3.0;
         line.amount_minor as f64 > config.unusual_spend_multiplier as f64 * average
     };
 
@@ -417,11 +450,20 @@ mod tests {
             kind: Kind::ApproachingBudget,
             ..one.clone()
         };
+        let another_currency = NewAlert {
+            currency: Currency::of("USD").expect("USD is a currency"),
+            ..one.clone()
+        };
 
-        assert_eq!(one.key(), "over_budget:7:2026-12");
+        assert_eq!(one.key(), "over_budget:EUR:7:2026-12");
         assert_ne!(one.key(), another_category.key());
         assert_ne!(one.key(), another_month.key());
         assert_ne!(one.key(), another_condition.key());
+        assert_ne!(
+            one.key(),
+            another_currency.key(),
+            "one category can pass its target in two currencies in the same month"
+        );
     }
 
     /// The three months before `period` at a steady 2 000 a month, so the average is 2 000.
@@ -457,7 +499,7 @@ mod tests {
         .expect("3× the average is unusual");
         assert_eq!(above.kind, Kind::UnusualSpend);
         assert_eq!(above.amount_minor, 6_001);
-        assert_eq!(above.key(), "unusual_spend:7:2026-12");
+        assert_eq!(above.key(), "unusual_spend:EUR:7:2026-12");
 
         assert!(
             unusual_spend(
@@ -489,6 +531,31 @@ mod tests {
             "the threshold is passed, not reached"
         );
         assert!(unusual_spend(&spend(7, "2026-12", 50_001), &[], eur(), &configured).is_some());
+    }
+
+    #[test]
+    fn fewer_than_three_months_of_history_is_not_an_average_yet() {
+        // Two months at 2 000 each leave the multiplier with no figure to judge: a 5 000 spend is
+        // past 3× one month of it, and the threshold is unset, so it is not unusual.
+        let young = [spend(7, "2026-10", 2_000), spend(7, "2026-11", 2_000)];
+        assert!(
+            unusual_spend(
+                &spend(7, "2026-12", 5_000),
+                &young,
+                eur(),
+                &RuntimeConfig::default(),
+            )
+            .is_none()
+        );
+
+        let configured = RuntimeConfig {
+            unusual_spend_threshold_minor: Some(4_000),
+            ..RuntimeConfig::default()
+        };
+        assert!(
+            unusual_spend(&spend(7, "2026-12", 5_000), &young, eur(), &configured).is_some(),
+            "the configured threshold is what judges a category without three months"
+        );
     }
 
     #[test]
@@ -544,16 +611,20 @@ mod tests {
     }
 
     #[test]
-    fn each_due_date_of_a_rule_is_its_own_alert() {
-        let alerts = upcoming_alerts(
-            &[occurrence(1, "2026-12-21"), occurrence(1, "2027-01-21")],
-            day("2026-12-21"),
-        );
+    fn a_rule_due_on_another_date_is_another_alert() {
+        let december = upcoming_alerts(&[occurrence(1, "2026-12-21")], day("2026-12-21"));
+        let january = upcoming_alerts(&[occurrence(1, "2027-01-21")], day("2027-01-18"));
 
-        assert_eq!(alerts.len(), 1);
+        assert_eq!(december.len(), 1);
+        assert_eq!(january.len(), 1);
+        assert_eq!(
+            december[0].key(),
+            "upcoming_scheduled:EUR:1@2026-12-21:2026-12"
+        );
         assert_ne!(
-            alerts[0].key(),
-            upcoming_alerts(&[occurrence(1, "2027-01-21")], day("2027-01-18"))[0].key()
+            december[0].key(),
+            january[0].key(),
+            "next month's bill is announced again, not swallowed by this month's"
         );
     }
 
@@ -578,6 +649,46 @@ mod tests {
 
         assert!(Kind::parse("mood").is_err());
         assert!(WebhookStatus::parse("trying").is_err());
+    }
+
+    #[test]
+    fn the_posted_body_names_the_event_and_when_it_fired_without_the_delivery_state() {
+        let alert = Alert {
+            id: 7,
+            kind: Kind::OverBudget,
+            currency: eur(),
+            category_id: Some(2),
+            period: period("2026-12"),
+            amount_minor: 12_500,
+            fired_at: 1_798_000_000,
+            read_at: None,
+            dismissed_at: None,
+            webhook: Delivery {
+                status: WebhookStatus::Pending,
+                attempts: 1,
+                error: Some("the receiver said no".to_owned()),
+            },
+        };
+
+        let body = alert.webhook_body();
+
+        assert_eq!(body.event, "over_budget");
+        assert_eq!(body.alert_id, 7);
+        assert_eq!(body.category_id, Some(2));
+        assert_eq!(body.currency, eur());
+        assert_eq!(body.amount_minor, 12_500);
+        assert_eq!(body.fired_at, 1_798_000_000);
+        assert_eq!(
+            serde_json::to_value(&body).expect("the body is JSON"),
+            serde_json::json!({
+                "event": "over_budget",
+                "alert_id": 7,
+                "category_id": 2,
+                "currency": "EUR",
+                "amount_minor": 12_500,
+                "fired_at": 1_798_000_000,
+            })
+        );
     }
 
     /// A view built by the budget rules themselves, so the alert reads the same totals the budget

@@ -71,9 +71,8 @@ pub async fn replace(id: i64, transaction: NewTransaction) -> Result<Transaction
     Ok(replaced)
 }
 
-/// The alerts a saved expense fires are worth less than the save itself, so a failure is logged and
-/// the transaction stays stored. The rules themselves dedupe, so a replace firing the same condition
-/// again adds no second alert.
+/// Reading the alerts must not fail a save that is already stored, so a failure here is logged. The
+/// rules dedupe, so a replace firing the same condition again adds no second alert.
 async fn notify_alerts(transaction: &Transaction) {
     if let Err(error) = crate::alerts::service::after_expense(transaction).await {
         tracing::error!(
@@ -81,6 +80,20 @@ async fn notify_alerts(transaction: &Transaction) {
             ?error,
             "Could not evaluate alerts"
         );
+    }
+}
+
+/// A category assigned after the save is what makes the expense count against a budget, so the alert
+/// rules read the transaction again once it has one.
+async fn notify_alerts_after_categorization(transaction_id: i64) {
+    match Transactions.find(transaction_id).await {
+        Ok(Some(transaction)) => notify_alerts(&transaction).await,
+        Ok(None) => {}
+        Err(error) => tracing::error!(
+            transaction_id,
+            %error,
+            "Could not read the categorized transaction to evaluate alerts"
+        ),
     }
 }
 
@@ -137,7 +150,9 @@ pub enum Categorization {
 }
 
 /// Categorizes one transaction from its merchant's rule or, failing that, the classifier's
-/// suggestion gated by the configured confidence threshold (ADR-0006, ADR-0007, ADR-0008).
+/// suggestion gated by the configured confidence threshold (ADR-0006, ADR-0007, ADR-0008). A
+/// category is what makes an expense count against a budget, so the alert rules read the
+/// transaction again once it has one.
 pub async fn auto_categorize(
     transaction_id: i64,
     classifier: &dyn ModelProvider,
@@ -155,6 +170,7 @@ pub async fn auto_categorize(
         Transactions
             .set_category(transaction_id, category_id)
             .await?;
+        notify_alerts_after_categorization(transaction_id).await;
 
         return Ok(Categorization::Done);
     }
@@ -177,6 +193,7 @@ pub async fn auto_categorize(
         Transactions
             .set_category(transaction_id, category_id)
             .await?;
+        notify_alerts_after_categorization(transaction_id).await;
     }
 
     Ok(Categorization::Done)
