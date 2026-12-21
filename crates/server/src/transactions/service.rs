@@ -26,6 +26,7 @@ pub async fn create(transaction: NewTransaction) -> Result<Transaction, ApiError
 
     let created = Transactions.create(&transaction).await?;
     enqueue_categorization(&created).await;
+    notify_alerts(&created).await;
 
     Ok(created)
 }
@@ -65,7 +66,22 @@ pub async fn replace(id: i64, transaction: NewTransaction) -> Result<Transaction
         enqueue_categorization(&replaced).await;
     }
 
+    notify_alerts(&replaced).await;
+
     Ok(replaced)
+}
+
+/// The alerts a saved expense fires are worth less than the save itself, so a failure is logged and
+/// the transaction stays stored. The rules themselves dedupe, so a replace firing the same condition
+/// again adds no second alert.
+async fn notify_alerts(transaction: &Transaction) {
+    if let Err(error) = crate::alerts::service::after_expense(transaction).await {
+        tracing::error!(
+            transaction_id = transaction.id,
+            ?error,
+            "Could not evaluate alerts"
+        );
+    }
 }
 
 /// One job per transaction that still needs a category (ADR-0007). Only the queue write happens

@@ -12,6 +12,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::{ConvertEmptyStringsToNull, TrimStrings};
 use penny_pilot_adapters::keyring_store::KeyringStore;
 use penny_pilot_adapters::model::{ModelSettings, Models, Provider};
+use penny_pilot_adapters::webhook::WebhookSender;
 use penny_pilot_core::Secret;
 use penny_pilot_core::ports::SecretStore;
 use serde::Deserialize;
@@ -436,6 +437,7 @@ pub fn configure_with(
     std::fs::create_dir_all(&logs).with_context(|| format!("creating {}", logs.display()))?;
 
     let env = config.framework_env(base_path);
+    let sender = WebhookSender::new();
 
     Ok(Application::configure()
         .with_envs(env)
@@ -458,11 +460,13 @@ pub fn configure_with(
         })
         .with_commands(|commands, _| {
             commands.add::<crate::backup::Backup>();
+            commands.add::<crate::alerts::run::AlertsRun>();
         })
         .with_schedule(|schedule, _| {
-            // One launchd agent runs `schedule:run` on the minute (ADR-0005); this task
-            // runs at 00:00 UTC.
+            // One launchd agent runs `schedule:run` on the minute (ADR-0005); these tasks run at
+            // 00:00 UTC.
             schedule.command("backup").daily();
+            schedule.command("alerts:run").daily();
         })
         .booted(|_| async {
             // Fail before serving when SQLite is unusable, and make the first connection
@@ -475,6 +479,7 @@ pub fn configure_with(
             services.instance(config);
             services.instance(models);
             services.instance(secrets);
+            services.instance(sender);
         })
         .with_migrations(crate::migrations()))
 }

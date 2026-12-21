@@ -2,6 +2,7 @@
 //! `backup` subcommands share the bootstrap (ADR-0013).
 
 pub mod accounts;
+pub mod alerts;
 pub mod ask;
 pub mod auth;
 pub mod backup;

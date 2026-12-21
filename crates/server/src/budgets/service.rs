@@ -148,8 +148,13 @@ pub async fn remove(period: Period, category_id: i64) -> Result<(), ApiError> {
 }
 
 /// Adds up the expenses the accounts of `currency` recorded, one total per category and month:
-/// a split spends on each category it names, a plain transaction on its own.
-fn spend(transactions: &[Transaction], accounts: &[Account], currency: Currency) -> Vec<Spend> {
+/// a split spends on each category it names, a plain transaction on its own. The alert rules read
+/// the same totals, so a budget and its alerts never disagree.
+pub(crate) fn spend(
+    transactions: &[Transaction],
+    accounts: &[Account],
+    currency: Currency,
+) -> Vec<Spend> {
     let mut totals: HashMap<(i64, Period), i64> = HashMap::new();
     for expense in expenses(transactions, accounts, currency) {
         let Some(category_id) = expense.category_id else {

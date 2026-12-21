@@ -4,6 +4,7 @@
 
 pub mod accounts;
 pub mod actor;
+pub mod alerts;
 pub mod ask;
 pub mod backup;
 pub mod budgets;

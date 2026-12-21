@@ -10,6 +10,7 @@ use chrono::{DateTime, NaiveDate};
 use penny_pilot_core::Violation;
 
 pub mod accounts;
+pub mod alerts;
 pub mod budgets;
 pub mod categories;
 pub mod config;

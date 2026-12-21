@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use penny_pilot_api::Discovery;
 
 use crate::accounts;
+use crate::alerts;
 use crate::ask;
 use crate::auth;
 use crate::bootstrap::AppConfig;
@@ -78,6 +79,9 @@ pub fn api(route: &mut Router) {
     route.get("/webhooks", webhooks::index);
     route.post("/webhooks", webhooks::store);
     route.delete("/webhooks/{id}", webhooks::destroy);
+
+    route.get("/alerts", alerts::index);
+    route.patch("/alerts/{id}", alerts::update);
 
     route.post("/ask", ask::store);
 
