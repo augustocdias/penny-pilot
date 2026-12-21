@@ -60,13 +60,24 @@ pub async fn provider(
     secrets: Inject<Arc<dyn SecretStore>>,
     request: Request,
 ) -> laravel::Result<Json<FirstRun>> {
-    let setup = request.parse::<ProviderInput>()?.into_setup()?;
+    let run = configure_provider(&config, &secrets, request.parse()?).await?;
+
+    Ok(Json(run))
+}
+
+/// The provider step itself, shared with the MCP tool that proposes it (ADR-0013).
+pub(crate) async fn configure_provider(
+    config: &AppConfig,
+    secrets: &Arc<dyn SecretStore>,
+    input: ProviderInput,
+) -> Result<FirstRun, ApiError> {
+    let setup = input.into_setup()?;
 
     // The key lands in the keychain before the file names the provider, so a failed write
     // never leaves a configuration the next start refuses to boot (ADR-0010).
-    keep_key(&setup, &secrets)?;
+    keep_key(&setup, secrets)?;
 
-    edit(&config, |document| {
+    edit(config, |document| {
         let model = section(document, "model")?;
         let previous = model
             .get("provider")
@@ -89,7 +100,7 @@ pub async fn provider(
         Ok(())
     })?;
 
-    Ok(Json(first_run(&config).await?))
+    Ok(first_run(config).await?)
 }
 
 /// Saves the backup location and creates the directory, then reports the next step.
@@ -97,10 +108,22 @@ pub async fn backup(
     config: Inject<AppConfig>,
     request: Request,
 ) -> laravel::Result<Json<FirstRun>> {
-    let input: BackupInput = request.parse()?;
+    let run = save_backup_location(&config, request.parse()?).await?;
+
+    Ok(Json(run))
+}
+
+/// The backup step itself, shared with the MCP tool that proposes it (ADR-0013).
+pub(crate) async fn save_backup_location(
+    config: &AppConfig,
+    input: BackupInput,
+) -> Result<FirstRun, ApiError> {
     let dir = input.backup_dir.trim();
     if dir.is_empty() {
-        return Err(invalid("backup_dir", "The backup location cannot be blank.").into());
+        return Err(invalid(
+            "backup_dir",
+            "The backup location cannot be blank.",
+        ));
     }
 
     let dir = PathBuf::from(dir);
@@ -108,8 +131,7 @@ pub async fn backup(
         return Err(invalid(
             "backup_dir",
             "The backup location must be an absolute path.",
-        )
-        .into());
+        ));
     }
     let text = dir
         .to_str()
@@ -117,15 +139,16 @@ pub async fn backup(
         .ok_or_else(|| invalid("backup_dir", "The backup location must be a UTF-8 path."))?;
 
     std::fs::create_dir_all(&dir)
-        .map_err(|error| storage_error(format!("creating {}: {error}", dir.display())))?;
+        .map_err(|error| storage_error(format!("creating {}: {error}", dir.display())))
+        .map_err(ApiError::from)?;
 
-    edit(&config, |document| {
+    edit(config, |document| {
         section(document, "app")?["backup_dir"] = value(text);
 
         Ok(())
     })?;
 
-    Ok(Json(first_run(&config).await?))
+    Ok(first_run(config).await?)
 }
 
 /// The provider and models the first run asks for, once the body passes the rules.
@@ -214,7 +237,7 @@ fn keep_key(setup: &ProviderSetup, secrets: &Arc<dyn SecretStore>) -> laravel::R
     }
 }
 
-async fn first_run(config: &AppConfig) -> laravel::Result<FirstRun> {
+pub(crate) async fn first_run(config: &AppConfig) -> laravel::Result<FirstRun> {
     let path = config.target_file();
     let saved = saved_config(&path)?;
     let accounts = !accounts::service::list().await?.is_empty();

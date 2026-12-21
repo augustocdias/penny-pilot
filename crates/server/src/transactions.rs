@@ -48,7 +48,7 @@ pub struct SourceInput {
 }
 
 impl TransactionInput {
-    fn into_new(self) -> Result<NewTransaction, ApiError> {
+    pub(crate) fn into_new(self) -> Result<NewTransaction, ApiError> {
         NewTransaction {
             transaction_type: TransactionType::parse(&self.transaction_type).map_err(invalid)?,
             amount_minor: self.amount_minor,

@@ -18,7 +18,7 @@ pub struct RuntimeConfigInput {
 }
 
 impl RuntimeConfigInput {
-    fn into_config(self) -> Result<RuntimeConfig, ApiError> {
+    pub(crate) fn into_config(self) -> Result<RuntimeConfig, ApiError> {
         RuntimeConfig {
             budget_rollover: self.budget_rollover,
             unusual_spend_multiplier: self.unusual_spend_multiplier,

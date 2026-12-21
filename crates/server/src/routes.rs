@@ -14,6 +14,7 @@ use crate::budgets;
 use crate::categories;
 use crate::config;
 use crate::insights;
+use crate::mcp;
 use crate::merchants;
 use crate::onboarding;
 use crate::scheduled;
@@ -86,7 +87,9 @@ pub fn api(route: &mut Router) {
     route.get("/alerts", alerts::index);
     route.patch("/alerts/{id}", alerts::update);
 
-    // The queue a `confirm` operation waits in until a human decides it (ADR-0011).
+    // The agent surface (ADR-0004, ADR-0011): one tool per API operation, and the queue a
+    // `confirm` operation waits in until a human decides it.
+    route.post("/mcp", mcp::handle);
     route.get("/approvals", approvals::index);
     route.post("/approvals/{id}/approve", approvals::approve);
     route.post("/approvals/{id}/deny", approvals::deny);

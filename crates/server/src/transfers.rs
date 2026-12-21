@@ -30,7 +30,7 @@ pub struct TransferInput {
 }
 
 impl TransferInput {
-    fn into_new(self) -> Result<NewTransfer, ApiError> {
+    pub(crate) fn into_new(self) -> Result<NewTransfer, ApiError> {
         Ok(NewTransfer {
             occurred_at: parse_occurred_at(&self.occurred_at).map_err(invalid)?,
             source_account_id: self.source_account_id,

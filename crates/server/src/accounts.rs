@@ -25,7 +25,7 @@ pub struct AccountInput {
 }
 
 impl AccountInput {
-    fn into_new(self) -> Result<NewAccount, ApiError> {
+    pub(crate) fn into_new(self) -> Result<NewAccount, ApiError> {
         NewAccount {
             name: self.name,
             account_type: AccountType::parse(&self.account_type).map_err(invalid)?,

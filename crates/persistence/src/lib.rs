@@ -15,6 +15,7 @@ pub mod approvals;
 pub mod budgets;
 pub mod categories;
 pub mod config;
+pub mod idempotency;
 pub mod merchants;
 pub mod scheduled;
 pub mod transactions;

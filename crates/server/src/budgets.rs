@@ -20,7 +20,7 @@ pub struct BudgetInput {
 }
 
 impl BudgetInput {
-    fn into_new(self) -> Result<NewBudget, ApiError> {
+    pub(crate) fn into_new(self) -> Result<NewBudget, ApiError> {
         NewBudget {
             category_id: self.category_id,
             period: Period::parse(&self.period).map_err(ApiError::invalid)?,

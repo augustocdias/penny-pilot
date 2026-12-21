@@ -15,7 +15,7 @@ pub struct WebhookInput {
 }
 
 impl WebhookInput {
-    fn into_new(self) -> Result<NewWebhook, ApiError> {
+    pub(crate) fn into_new(self) -> Result<NewWebhook, ApiError> {
         NewWebhook { url: self.url }
             .validate()
             .map_err(ApiError::invalid)

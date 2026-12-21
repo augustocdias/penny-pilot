@@ -262,6 +262,57 @@ impl Transactions {
         query.exists().await
     }
 
+    /// The live transaction whose source names `source_transaction_id`, so a source event that
+    /// arrives twice replays the row it already recorded (ADR-0011).
+    ///
+    /// limit: a soft-deleted source row answers nothing here, and the unique index then refuses
+    /// the write; no API path soft-deletes a transaction today.
+    pub async fn find_by_source(
+        &self,
+        source_transaction_id: &str,
+    ) -> laravel::Result<Option<Transaction>> {
+        let row = db::table("transaction_source")
+            .select(["transaction_id"])
+            .filter(col("source_transaction_id").eq(source_transaction_id))
+            .first::<i64>()
+            .await?;
+
+        match row {
+            Some(id) => self.find(id).await,
+            None => Ok(None),
+        }
+    }
+
+    /// The live transaction recorded since `since` that matches `candidate` on account, amount
+    /// and merchant: the natural key a replay without a client key is caught by (ADR-0011).
+    ///
+    /// limit: a same-amount purchase at the same merchant within the window replays as one write,
+    /// as the natural key is defined; revisit if agents record repeated small purchases.
+    pub async fn replay_match(
+        &self,
+        candidate: &NewTransaction,
+        since: &str,
+    ) -> laravel::Result<Option<Transaction>> {
+        let mut query = db::table("transaction")
+            .select(COLUMNS)
+            .filter(col("deleted_at").is_null())
+            .filter(col("account_id").eq(candidate.account_id))
+            .filter(col("amount_minor").eq(candidate.amount_minor))
+            .filter(col("created_at").ge(since));
+
+        query = match candidate.merchant_id {
+            Some(merchant_id) => query.filter(col("merchant_id").eq(merchant_id)),
+            None => query.filter(col("merchant_id").is_null()),
+        };
+
+        let row = query.order_by("id").first::<Stored>().await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+
+        Ok(self.assemble(vec![row]).await?.pop())
+    }
+
     /// Loads the children of `rows` in two queries and attaches them, so a list stays three
     /// queries whatever its length.
     async fn assemble(&self, rows: Vec<Stored>) -> laravel::Result<Vec<Transaction>> {

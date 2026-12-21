@@ -1,0 +1,381 @@
+//! End-to-end MCP: the tool list carries a trust level for every operation, a `never` tool is
+//! absent from it, a `confirm` call waits in the approval queue, and a mutating write replays
+//! idempotently (ADR-0011, ADR-0014).
+
+use std::sync::Arc;
+
+use laravel::Application;
+use laravel::testing::prelude::*;
+use penny_pilot_adapters::model::Models;
+use penny_pilot_core::ports::SecretStore;
+use penny_pilot_server::bootstrap::{AppConfig, configure_with};
+use penny_pilot_test_support::FakeSecretStore;
+
+const CONFIG: &str = r#"
+[app]
+bind = "127.0.0.1:8787"
+database_path = "DATABASE_PATH"
+
+[model]
+provider = "none"
+"#;
+
+fn boot() -> Application {
+    // Leaked on purpose: the application and its SQLite file outlive this call.
+    let dir = tempfile::tempdir().expect("a temp dir").keep();
+    let database = dir.join("penny-pilot.sqlite");
+    let config_path = dir.join("config.toml");
+    let toml = CONFIG.replace("DATABASE_PATH", &database.display().to_string());
+    std::fs::write(&config_path, toml).expect("the config file");
+
+    let config = AppConfig::load(Some(&config_path)).expect("the configuration loads");
+    let secrets: Arc<dyn SecretStore> = FakeSecretStore::with("unused_api_key", "unused");
+
+    configure_with(config, Models::default(), secrets, &dir)
+        .expect("the application builds")
+        .for_testing(&dir)
+        .refresh_database()
+        .create()
+}
+
+/// One JSON-RPC call against the MCP endpoint.
+async fn rpc(app: &Application, method: &str, params: serde_json::Value) -> serde_json::Value {
+    app.post("/api/mcp")
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
+        .await
+        .assert_ok()
+        .json()
+}
+
+async fn tools(app: &Application) -> Vec<serde_json::Value> {
+    let response = rpc(app, "tools/list", json!({})).await;
+
+    response["result"]["tools"]
+        .as_array()
+        .expect("a list of tools")
+        .clone()
+}
+
+fn tool<'a>(tools: &'a [serde_json::Value], name: &str) -> Option<&'a serde_json::Value> {
+    tools.iter().find(|tool| tool["name"] == name)
+}
+
+async fn account(app: &Application, name: &str) -> i64 {
+    app.post("/api/accounts")
+        .json(json!({ "name": name, "type": "checking", "currency": "EUR" }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the created account id")
+}
+
+/// One `tools/call`, returning the tool result the protocol wraps.
+async fn call(app: &Application, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+    rpc(
+        app,
+        "tools/call",
+        json!({ "name": tool, "arguments": arguments }),
+    )
+    .await["result"]
+        .clone()
+}
+
+fn approval_id(result: &serde_json::Value) -> i64 {
+    result["structuredContent"]["approval_id"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("an approval id: {result}"))
+}
+
+async fn transactions(app: &Application) -> Vec<serde_json::Value> {
+    app.get("/api/transactions")
+        .await
+        .assert_ok()
+        .json()
+        .as_array()
+        .expect("a list of transactions")
+        .clone()
+}
+
+#[laravel::test(app = boot)]
+async fn every_listed_tool_carries_its_trust_level_and_never_tools_are_absent(app: Application) {
+    let listed = tools(&app).await;
+    assert!(listed.len() >= 30, "the API surface is mirrored");
+
+    for tool in &listed {
+        let trust = tool["annotations"]["penny_pilot/trust"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{} announces a trust level", tool["name"]));
+        assert!(
+            ["autonomous", "confirm"].contains(&trust),
+            "{} is callable, so its trust is not `never`",
+            tool["name"]
+        );
+        assert!(
+            tool["inputSchema"]["type"] == "object",
+            "{} carries an input schema",
+            tool["name"]
+        );
+    }
+
+    assert!(
+        tool(&listed, "transactions.create").is_some(),
+        "recording a transaction is offered to an agent"
+    );
+    assert!(
+        tool(&listed, "accounts.delete").is_none(),
+        "deleting an account is `never`, so it is absent from the list"
+    );
+    assert_eq!(
+        tool(&listed, "transfers.create").expect("the transfer tool")["annotations"]["penny_pilot/trust"],
+        "confirm"
+    );
+}
+#[laravel::test(app = boot)]
+async fn a_confirm_operation_waits_for_a_human_and_runs_only_once_approved(app: Application) {
+    let from = account(&app, "Everyday").await;
+    let to = account(&app, "Savings").await;
+
+    let proposed = call(
+        &app,
+        "transfers.create",
+        json!({
+            "occurred_at": "2026-12-19",
+            "source_account_id": from,
+            "dest_account_id": to,
+            "source_amount_minor": 10_000
+        }),
+    )
+    .await;
+
+    assert_eq!(proposed["isError"], false);
+    assert_eq!(proposed["structuredContent"]["status"], "needs_approval");
+    let id = approval_id(&proposed);
+    app.assert_database_count("transfer", 0).await;
+
+    let queued = app.get("/api/approvals").await.assert_ok().json();
+    let queued = queued.as_array().expect("the approval queue");
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0]["state"], "pending");
+    assert_eq!(queued[0]["operation"], "transfers.create");
+    assert_eq!(
+        queued[0]["expires_at"].as_i64().expect("an expiry")
+            - queued[0]["created_at"].as_i64().expect("a start"),
+        86_400,
+        "a pending approval expires after 24 hours"
+    );
+
+    app.post(format!("/api/approvals/{id}/approve"))
+        .await
+        .assert_ok()
+        .assert_json(json!({ "id": id, "state": "approved" }));
+
+    let ran = call(&app, "transfers.create", json!({ "approval_id": id })).await;
+    assert_eq!(ran["isError"], false);
+    let transfer = ran["structuredContent"]["id"]
+        .as_i64()
+        .expect("the transfer id");
+    app.assert_database_count("transfer", 1).await;
+
+    let again = call(&app, "transfers.create", json!({ "approval_id": id })).await;
+    assert_eq!(again["structuredContent"]["id"], transfer);
+    app.assert_database_count("transfer", 1).await;
+}
+
+#[laravel::test(app = boot)]
+async fn an_approval_nobody_decided_expires_after_24_hours(app: Application) {
+    let food = app
+        .get("/api/categories")
+        .await
+        .assert_ok()
+        .json()
+        .as_array()
+        .expect("a list of categories")
+        .iter()
+        .find(|category| category["name"] == "Food")
+        .expect("the seeded Food category")["id"]
+        .as_i64()
+        .expect("the category id");
+
+    let proposed = call(
+        &app,
+        "budgets.set",
+        json!({
+            "category_id": food,
+            "period": "2026-12",
+            "amount_minor": 50_000,
+            "currency": "EUR"
+        }),
+    )
+    .await;
+    let id = approval_id(&proposed);
+
+    // The window is 24 hours, so a test cannot wait it out: the stored expiry moves instead.
+    app.scope(|| async {
+        laravel::db::query!("UPDATE pending_approval SET expires_at = 0")
+            .statement()
+            .await
+            .expect("the expiry moves into the past");
+    })
+    .await;
+
+    assert_eq!(
+        app.get("/api/approvals").await.assert_ok().json()[0]["state"],
+        "expired"
+    );
+    app.post(format!("/api/approvals/{id}/approve"))
+        .await
+        .assert_status(422);
+
+    let refused = call(&app, "budgets.set", json!({ "approval_id": id })).await;
+    assert_eq!(refused["isError"], true);
+    assert!(
+        refused["content"][0]["text"]
+            .as_str()
+            .expect("the refusal text")
+            .contains("expired"),
+        "{refused}"
+    );
+    app.assert_database_count("budget", 0).await;
+}
+
+#[laravel::test(app = boot)]
+async fn a_denied_operation_never_runs(app: Application) {
+    let food = app
+        .get("/api/categories")
+        .await
+        .assert_ok()
+        .json()
+        .as_array()
+        .expect("a list of categories")
+        .iter()
+        .find(|category| category["name"] == "Food")
+        .expect("the seeded Food category")["id"]
+        .as_i64()
+        .expect("the category id");
+
+    let proposed = call(
+        &app,
+        "budgets.set",
+        json!({
+            "category_id": food,
+            "period": "2026-12",
+            "amount_minor": 50_000,
+            "currency": "EUR"
+        }),
+    )
+    .await;
+    let id = approval_id(&proposed);
+
+    app.post(format!("/api/approvals/{id}/deny"))
+        .await
+        .assert_ok()
+        .assert_json(json!({ "id": id, "state": "denied" }));
+
+    let refused = call(&app, "budgets.set", json!({ "approval_id": id })).await;
+    assert_eq!(refused["isError"], true);
+    app.assert_database_count("budget", 0).await;
+}
+
+#[laravel::test(app = boot)]
+async fn a_replayed_write_with_the_same_client_key_answers_the_first_result(app: Application) {
+    let everyday = account(&app, "Everyday").await;
+    let arguments = json!({
+        "type": "expense",
+        "amount_minor": 4_999,
+        "occurred_at": "2026-12-19",
+        "account_id": everyday,
+        "note": "Lunch",
+        "idempotency_key": "mail-1"
+    });
+
+    let first = call(&app, "transactions.create", arguments.clone()).await;
+    let second = call(&app, "transactions.create", arguments).await;
+
+    assert_eq!(first["isError"], false);
+    assert_eq!(
+        first["structuredContent"]["id"],
+        second["structuredContent"]["id"]
+    );
+    app.assert_database_count("transaction", 1).await;
+}
+
+#[laravel::test(app = boot)]
+async fn a_replayed_write_without_a_key_matches_the_natural_key_for_a_day(app: Application) {
+    let everyday = account(&app, "Everyday").await;
+    let merchant = app
+        .post("/api/merchants")
+        .json(json!({ "name": "Starbucks" }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the merchant id");
+    let arguments = json!({
+        "type": "expense",
+        "amount_minor": 4_999,
+        "occurred_at": "2026-12-19",
+        "account_id": everyday,
+        "merchant_id": merchant
+    });
+
+    let first = call(&app, "transactions.create", arguments.clone()).await;
+    let second = call(&app, "transactions.create", arguments).await;
+
+    assert_eq!(
+        first["structuredContent"]["id"],
+        second["structuredContent"]["id"]
+    );
+    assert_eq!(transactions(&app).await.len(), 1);
+
+    // A different amount is a different write.
+    let other = call(
+        &app,
+        "transactions.create",
+        json!({
+            "type": "expense",
+            "amount_minor": 5_000,
+            "occurred_at": "2026-12-19",
+            "account_id": everyday,
+            "merchant_id": merchant
+        }),
+    )
+    .await;
+    assert_ne!(
+        other["structuredContent"]["id"],
+        first["structuredContent"]["id"]
+    );
+    assert_eq!(transactions(&app).await.len(), 2);
+}
+
+#[laravel::test(app = boot)]
+async fn a_replayed_source_transaction_id_answers_its_row(app: Application) {
+    let everyday = account(&app, "Everyday").await;
+    let arguments = json!({
+        "type": "expense",
+        "amount_minor": 4_999,
+        "occurred_at": "2026-12-19",
+        "account_id": everyday,
+        "source": { "source_transaction_id": "bank-777", "name": "STARBUCKS" }
+    });
+
+    let first = call(&app, "transactions.create", arguments.clone()).await;
+    let second = call(&app, "transactions.create", arguments).await;
+
+    assert_eq!(first["isError"], false);
+    assert_eq!(
+        first["structuredContent"]["id"],
+        second["structuredContent"]["id"]
+    );
+    assert_eq!(transactions(&app).await.len(), 1);
+}
+
+#[laravel::test(app = boot)]
+async fn a_never_tool_cannot_be_called(app: Application) {
+    let everyday = account(&app, "Everyday").await;
+
+    let refused = call(&app, "accounts.delete", json!({ "id": everyday })).await;
+
+    assert_eq!(refused["isError"], true);
+    app.assert_database_count("account", 1).await;
+}

@@ -13,6 +13,7 @@ pub mod categories;
 pub mod config;
 pub mod error;
 pub mod insights;
+pub mod mcp;
 pub mod merchants;
 pub mod onboarding;
 pub mod routes;
