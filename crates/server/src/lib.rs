@@ -3,6 +3,7 @@
 
 pub mod accounts;
 pub mod alerts;
+pub mod approvals;
 pub mod ask;
 pub mod auth;
 pub mod backup;

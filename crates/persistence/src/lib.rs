@@ -11,6 +11,7 @@ use penny_pilot_core::Violation;
 
 pub mod accounts;
 pub mod alerts;
+pub mod approvals;
 pub mod budgets;
 pub mod categories;
 pub mod config;

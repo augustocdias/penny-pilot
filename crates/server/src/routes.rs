@@ -1,11 +1,12 @@
-//! HTTP routes. `/health` is registered by the bootstrap and answers before any
-//! middleware; the REST and MCP surfaces arrive with their own tickets.
+//! HTTP routes. `/health` is registered by the bootstrap and answers before any middleware;
+//! every other route, including the MCP surface, is registered here.
 
 use laravel::prelude::*;
 use penny_pilot_api::Discovery;
 
 use crate::accounts;
 use crate::alerts;
+use crate::approvals;
 use crate::ask;
 use crate::auth;
 use crate::bootstrap::AppConfig;
@@ -84,6 +85,11 @@ pub fn api(route: &mut Router) {
 
     route.get("/alerts", alerts::index);
     route.patch("/alerts/{id}", alerts::update);
+
+    // The queue a `confirm` operation waits in until a human decides it (ADR-0011).
+    route.get("/approvals", approvals::index);
+    route.post("/approvals/{id}/approve", approvals::approve);
+    route.post("/approvals/{id}/deny", approvals::deny);
 
     route.post("/ask", ask::store);
 
