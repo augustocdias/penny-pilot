@@ -108,15 +108,32 @@ async fn expire_approval(app: &Application, id: i64) {
     .await;
 }
 
-/// Moves every stored transaction back by `minutes`, so the 24-hour natural-key window misses
-/// and a replay can only be answered by a client key or a source transaction id.
-async fn age_transactions(app: &Application, minutes: i64) {
-    let modifier = format!("{minutes} minutes");
+/// Moves every stored transaction `minutes_ago` minutes into the past, and fails the test unless
+/// every row ends up outside the replay window.
+async fn age_transactions(app: &Application, minutes_ago: i64) {
+    let modifier = format!("-{minutes_ago} minutes");
     app.scope(move || async move {
         laravel::db::query!(r#"UPDATE "transaction" SET created_at = datetime('now', {modifier})"#)
             .statement()
             .await
             .expect("the rows age");
+    })
+    .await;
+
+    // A NULL created_at fails the window comparison, so ageing that wrote no timestamp would let
+    // the window test pass without crossing the window.
+    app.assert_database_missing("transaction", json!({ "created_at": null }))
+        .await;
+    app.scope(async || {
+        let window = format!("-{} seconds", agent::REPLAY_WINDOW_SECONDS);
+        let inside = laravel::db::query!(
+            r#"SELECT COUNT(*) FROM "transaction" WHERE created_at >= datetime('now', {window})"#
+        )
+        .scalar::<i64>()
+        .await
+        .expect("the count reads")
+        .expect("a row count");
+        assert_eq!(inside, 0, "the ageing carries every row past the window");
     })
     .await;
 }
@@ -430,7 +447,7 @@ async fn a_replayed_write_with_the_same_client_key_answers_the_first_result(app:
 
     let first = call(&app, "transactions.create", arguments.clone()).await;
     assert_eq!(first["isError"], false);
-    age_transactions(&app, -2 * 24 * 60).await;
+    age_transactions(&app, 2 * agent::REPLAY_WINDOW_SECONDS / 60).await;
 
     let second = call(&app, "transactions.create", arguments).await;
 
@@ -562,12 +579,12 @@ async fn a_replay_past_the_window_is_recorded_again(app: Application) {
     });
 
     let first = call(&app, "transactions.create", arguments.clone()).await;
-    age_transactions(&app, -(24 * 60 + 4)).await;
+    age_transactions(&app, agent::REPLAY_WINDOW_SECONDS / 60 + 4).await;
     let second = call(&app, "transactions.create", arguments).await;
 
     assert_ne!(
         second["structuredContent"]["id"], first["structuredContent"]["id"],
-        "24h 04m after the first write is past the window"
+        "a replay past the window records a new row"
     );
     assert_eq!(transactions(&app).await.len(), 2);
 }
@@ -642,7 +659,7 @@ async fn a_replayed_source_transaction_id_answers_its_row(app: Application) {
 
     let first = call(&app, "transactions.create", arguments.clone()).await;
     assert_eq!(first["isError"], false);
-    age_transactions(&app, -2 * 24 * 60).await;
+    age_transactions(&app, 2 * agent::REPLAY_WINDOW_SECONDS / 60).await;
 
     let second = call(&app, "transactions.create", arguments).await;
 
