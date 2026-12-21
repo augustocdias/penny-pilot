@@ -283,14 +283,12 @@ impl Transactions {
         }
     }
 
-    /// The live transaction recorded since `since` that matches `candidate` on account, amount
-    /// and merchant: the natural key a replay without a client key is caught by (ADR-0011).
+    /// The live transaction recorded since `since` that matches `candidate` on account, amount,
+    /// merchant, type and the `occurred_at` day: the natural key a replay without a client key is
+    /// caught by (ADR-0011).
     ///
-    /// The type is part of the key and a write that names no merchant has none, so a refund after
-    /// the matching purchase, or a second cash withdrawal, is recorded instead of swallowed.
-    ///
-    /// limit: two same-amount purchases at the same merchant inside the window replay as one
-    /// write, as the natural key is defined; revisit if agents record repeated small purchases.
+    /// limit: two purchases at one merchant for the same amount on the same day, both written
+    /// inside the window, still replay as one; the key cannot tell them apart.
     pub async fn replay_match(
         &self,
         candidate: &NewTransaction,
@@ -307,6 +305,7 @@ impl Transactions {
             .filter(col("amount_minor").eq(candidate.amount_minor))
             .filter(col("merchant_id").eq(merchant_id))
             .filter(col("transaction_type").eq(candidate.transaction_type.as_str()))
+            .filter(col("occurred_at").eq(day_to_unix(candidate.occurred_at)))
             .filter(col("created_at").ge(since))
             .order_by("id")
             .first::<Stored>()

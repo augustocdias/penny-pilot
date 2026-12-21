@@ -179,8 +179,10 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "transactions.create",
-        description: "Record a transaction. A client key, a natural-key match or a source \
-                      transaction id replays the first write instead of recording a second.",
+        description: "Record a transaction. A client key, a natural-key match (account, amount, \
+                      merchant, type and occurred_at day, against a row written within 24 hours) \
+                      or a source transaction id replays the first write instead of recording a \
+                      second.",
         trust: Trust::Autonomous,
         read_only: false,
     },

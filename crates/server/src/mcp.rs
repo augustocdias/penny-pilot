@@ -4,8 +4,9 @@
 //! on the retry that names its approval id; a `never` tool is not in the list at all.
 //!
 //! A mutating write replays idempotently: a client `idempotency_key` answers what the first call
-//! answered, a natural-key match on account, amount and merchant inside 24 hours returns the row
-//! the first call recorded, and a `source_transaction_id` returns its row whatever the window.
+//! answered, a natural-key match on account, amount, merchant, type and `occurred_at` day against
+//! a row written inside 24 hours returns the row the first call recorded, and a
+//! `source_transaction_id` returns its row whatever the window.
 //!
 //! limit: the transport answers one JSON-RPC request with a JSON body and opens no SSE stream, so
 //! a client that waits for server-initiated messages reconnects instead; revisit when a client
@@ -478,7 +479,8 @@ async fn execute(tool: &Tool, arguments: Value, config: &AppConfig) -> Result<Va
 
 /// Records a transaction, replaying one already recorded instead of writing a second: a source
 /// transaction id returns its row whatever the window, and a natural-key match returns the row
-/// the same account, amount and merchant wrote inside 24 hours (ADR-0011).
+/// with the same account, amount, merchant, type and `occurred_at` day, written inside 24 hours
+/// (ADR-0011).
 async fn record(arguments: &Value) -> Result<Value, Refused> {
     let input: TransactionInput = decode(arguments)?;
     let transaction = input.into_new()?;

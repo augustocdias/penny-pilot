@@ -108,11 +108,12 @@ async fn expire_approval(app: &Application, id: i64) {
     .await;
 }
 
-/// Moves every stored transaction two days into the past, so the 24-hour natural-key window
-/// misses and a replay can only be answered by a client key or a source transaction id.
-async fn age_transactions(app: &Application) {
-    app.scope(|| async {
-        laravel::db::query!(r#"UPDATE "transaction" SET created_at = datetime('now', '-2 days')"#)
+/// Moves every stored transaction back by `minutes`, so the 24-hour natural-key window misses
+/// and a replay can only be answered by a client key or a source transaction id.
+async fn age_transactions(app: &Application, minutes: i64) {
+    let modifier = format!("{minutes} minutes");
+    app.scope(move || async move {
+        laravel::db::query!(r#"UPDATE "transaction" SET created_at = datetime('now', {modifier})"#)
             .statement()
             .await
             .expect("the rows age");
@@ -429,7 +430,7 @@ async fn a_replayed_write_with_the_same_client_key_answers_the_first_result(app:
 
     let first = call(&app, "transactions.create", arguments.clone()).await;
     assert_eq!(first["isError"], false);
-    age_transactions(&app).await;
+    age_transactions(&app, -2 * 24 * 60).await;
 
     let second = call(&app, "transactions.create", arguments).await;
 
@@ -485,6 +486,88 @@ async fn a_replayed_write_without_a_key_matches_the_natural_key_for_a_day(app: A
     assert_ne!(
         other["structuredContent"]["id"],
         first["structuredContent"]["id"]
+    );
+    assert_eq!(transactions(&app).await.len(), 2);
+}
+
+#[laravel::test(app = boot)]
+async fn a_purchase_on_another_day_at_the_same_merchant_is_recorded(app: Application) {
+    let everyday = account(&app, "Everyday").await;
+    let merchant = app
+        .post("/api/merchants")
+        .json(json!({ "name": "Starbucks" }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the merchant id");
+
+    let first = call(
+        &app,
+        "transactions.create",
+        json!({
+            "type": "expense",
+            "amount_minor": 4_999,
+            "occurred_at": "2026-12-14",
+            "account_id": everyday,
+            "merchant_id": merchant,
+            "note": "week one"
+        }),
+    )
+    .await;
+    let second = call(
+        &app,
+        "transactions.create",
+        json!({
+            "type": "expense",
+            "amount_minor": 4_999,
+            "occurred_at": "2026-12-19",
+            "account_id": everyday,
+            "merchant_id": merchant,
+            "note": "week two"
+        }),
+    )
+    .await;
+
+    assert_eq!(first["isError"], false);
+    assert_ne!(
+        second["structuredContent"]["id"], first["structuredContent"]["id"],
+        "a purchase on another day is not the replay of the first"
+    );
+    let recorded = transactions(&app).await;
+    let days: Vec<_> = recorded
+        .iter()
+        .map(|row| row["occurred_at"].clone())
+        .collect();
+    assert_eq!(days, [json!("2026-12-14"), json!("2026-12-19")]);
+}
+
+#[laravel::test(app = boot)]
+async fn a_replay_past_the_window_is_recorded_again(app: Application) {
+    let everyday = account(&app, "Everyday").await;
+    let merchant = app
+        .post("/api/merchants")
+        .json(json!({ "name": "Starbucks" }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the merchant id");
+    let arguments = json!({
+        "type": "expense",
+        "amount_minor": 4_999,
+        "occurred_at": "2026-12-19",
+        "account_id": everyday,
+        "merchant_id": merchant
+    });
+
+    let first = call(&app, "transactions.create", arguments.clone()).await;
+    age_transactions(&app, -(24 * 60 + 4)).await;
+    let second = call(&app, "transactions.create", arguments).await;
+
+    assert_ne!(
+        second["structuredContent"]["id"], first["structuredContent"]["id"],
+        "24h 04m after the first write is past the window"
     );
     assert_eq!(transactions(&app).await.len(), 2);
 }
@@ -559,7 +642,7 @@ async fn a_replayed_source_transaction_id_answers_its_row(app: Application) {
 
     let first = call(&app, "transactions.create", arguments.clone()).await;
     assert_eq!(first["isError"], false);
-    age_transactions(&app).await;
+    age_transactions(&app, -2 * 24 * 60).await;
 
     let second = call(&app, "transactions.create", arguments).await;
 
