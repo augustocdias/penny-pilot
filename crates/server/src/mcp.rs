@@ -32,7 +32,7 @@ use crate::bootstrap::AppConfig;
 use crate::budgets::{self, BudgetInput};
 use crate::categories;
 use crate::config;
-use crate::error::ApiError;
+use crate::error::{ApiError, read_currency};
 use crate::insights;
 use crate::merchants;
 use crate::onboarding::{self, BackupInput};
@@ -319,6 +319,7 @@ impl From<ApiError> for Refused {
             ApiError::Invalid(input) => input.to_string(),
             ApiError::Missing => "No live row has this id.".to_owned(),
             ApiError::Database(error) => error.to_string(),
+            ApiError::Model(error) => error.to_string(),
         })
     }
 }
@@ -429,7 +430,7 @@ async fn execute(tool: &Tool, arguments: Value, config: &AppConfig) -> Result<Va
         }
         "budgets.view" => {
             let period = Period::parse(text(&arguments, "period")?).map_err(invalid)?;
-            let currency = budgets::read_currency(text(&arguments, "currency")?)?;
+            let currency = read_currency(text(&arguments, "currency")?)?;
             value(budgets::service::view(period, currency).await?)
         }
         "budgets.set" => {
@@ -452,7 +453,7 @@ async fn execute(tool: &Tool, arguments: Value, config: &AppConfig) -> Result<Va
         }
         "webhooks.delete" => value(webhooks::service::delete(id(&arguments, "id")?).await?),
         "insights.weekly" => {
-            let currency = budgets::read_currency(text(&arguments, "currency")?)?;
+            let currency = read_currency(text(&arguments, "currency")?)?;
             let as_of = match arguments.get("as_of").and_then(Value::as_str) {
                 Some(day) => Some(
                     NaiveDate::parse_from_str(day, "%Y-%m-%d")
