@@ -1,5 +1,5 @@
-//! The server's typed error boundary (ADR-0013). Use-cases return it; HTTP and, later, the
-//! MCP tools map it to their own response.
+//! The server's typed error boundary (ADR-0013). Use-cases return it; HTTP and the MCP tools map
+//! it to their own response.
 //!
 //! [`ApiError`] converts to [`laravel::Error`] by hand rather than deriving
 //! `laravel::errors::Status`, so a field error keeps the keyed `errors` payload a 422 needs.

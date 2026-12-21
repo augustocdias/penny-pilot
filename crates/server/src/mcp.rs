@@ -8,10 +8,11 @@
 //! a row written inside 24 hours returns the row the first call recorded, and a
 //! `source_transaction_id` returns its row whatever the window.
 //!
-//! limit: the hand-written JSON-RPC transport (one POST, one JSON body, no SSE stream) stands in
-//! for the `rmcp` SDK that spec #25 and ADR-0013 first named, because no tool sends a
-//! server-initiated message and a rewrite would put the trust gate, the approval retry and the
-//! idempotent replay back on unproven code; revisit when a client needs streaming.
+//! limit: the transport is hand-written JSON-RPC (one POST, one JSON body, no SSE stream) rather
+//! than the `rmcp` SDK spec #25 first named, because no tool sends a server-initiated message, so
+//! the SDK's stream and session would serve no client; a notification such as
+//! `notifications/initialized` still gets an error answer and `initialize` returns no session id.
+//! Revisit when a client needs streaming.
 
 use chrono::{Duration, NaiveDate, Utc};
 use laravel::container::Inject;
