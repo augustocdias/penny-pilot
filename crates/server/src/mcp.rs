@@ -198,7 +198,13 @@ async fn propose(
                     approval.id, tool.name
                 )),
                 ApprovalState::Expired => match Approvals
-                    .reopen(approval.id, entity_id, &arguments.to_string(), created_at)
+                    .reopen(
+                        &approval,
+                        entity_id,
+                        &arguments.to_string(),
+                        created_at,
+                        expires_at,
+                    )
                     .await
                 {
                     Ok(true) => needs_approval(approval.id, expires_at),

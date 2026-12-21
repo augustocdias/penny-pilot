@@ -8,7 +8,9 @@ use laravel::Application;
 use laravel::testing::prelude::*;
 use penny_pilot_adapters::model::Models;
 use penny_pilot_core::agent;
+use penny_pilot_core::approvals::Approval;
 use penny_pilot_core::ports::SecretStore;
+use penny_pilot_persistence::approvals::Approvals;
 use penny_pilot_server::bootstrap::{AppConfig, configure_with};
 use penny_pilot_test_support::FakeSecretStore;
 
@@ -135,6 +137,20 @@ async fn transactions(app: &Application) -> Vec<serde_json::Value> {
         .as_array()
         .expect("a list of transactions")
         .clone()
+}
+
+/// The row one client key queued, read the way `propose` reads it before deciding what to answer.
+async fn queued_approval(app: &Application, key: &str) -> Approval {
+    let key = key.to_owned();
+
+    app.scope(move || async move {
+        Approvals
+            .find_by_key("budgets.set", &key)
+            .await
+            .expect("the key's row reads")
+            .expect("the key queued a row")
+    })
+    .await
 }
 
 #[laravel::test(app = boot)]
@@ -373,7 +389,9 @@ async fn an_expired_proposal_is_proposed_again_by_the_same_client_key(app: Appli
     let id = approval_id(&first);
     expire_approval(&app, id).await;
 
-    let second = call(&app, "budgets.set", arguments).await;
+    let mut resumed = arguments.clone();
+    resumed["amount_minor"] = json!(60_000);
+    let second = call(&app, "budgets.set", resumed).await;
 
     assert_eq!(
         approval_id(&second),
@@ -385,11 +403,225 @@ async fn an_expired_proposal_is_proposed_again_by_the_same_client_key(app: Appli
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0]["state"], "pending");
     assert_eq!(
+        queued[0]["parameters"]["amount_minor"], 60_000,
+        "the reopened row takes the parameters the caller retried with"
+    );
+    assert_eq!(
         queued[0]["expires_at"].as_i64().expect("an expiry")
             - queued[0]["created_at"].as_i64().expect("a start"),
         86_400,
         "a reopened approval waits a fresh day"
     );
+}
+
+#[laravel::test(app = boot)]
+async fn a_denied_approval_whose_window_closed_is_not_reopened_by_its_client_key(app: Application) {
+    let food = food(&app).await;
+    let arguments = json!({
+        "category_id": food,
+        "period": "2026-12",
+        "amount_minor": 50_000,
+        "currency": "EUR",
+        "idempotency_key": "budget-2026-12"
+    });
+
+    let proposed = call(&app, "budgets.set", arguments.clone()).await;
+    let id = approval_id(&proposed);
+    app.post(format!("/api/approvals/{id}/deny"))
+        .await
+        .assert_ok();
+    expire_approval(&app, id).await;
+
+    let mut larger = arguments.clone();
+    larger["amount_minor"] = json!(999_999);
+    let again = call(&app, "budgets.set", larger).await;
+
+    assert_eq!(
+        again["isError"], true,
+        "the decision outranks the closed window: {again}"
+    );
+    let queued = app.get("/api/approvals").await.assert_ok().json();
+    let queued = queued.as_array().expect("the approval queue");
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0]["state"], "denied");
+    assert_eq!(
+        queued[0]["parameters"]["amount_minor"], 50_000,
+        "the refusal is not rewritten with the caller's new amount"
+    );
+    assert_eq!(
+        queued[0]["expires_at"], 0,
+        "the closed window is not moved by the retry"
+    );
+    app.assert_database_count("budget", 0).await;
+}
+
+/// A decision can land between the `find_by_key` read that calls the row expired and the `reopen`
+/// that would put it back in the queue. HTTP cannot open that gap, so the test makes the two calls
+/// the tool makes and decides the row in between.
+#[laravel::test(app = boot)]
+async fn a_decision_landing_after_the_key_read_is_not_overwritten_by_the_reopen(app: Application) {
+    let food = food(&app).await;
+    let arguments = json!({
+        "category_id": food,
+        "period": "2026-12",
+        "amount_minor": 50_000,
+        "currency": "EUR",
+        "idempotency_key": "budget-2026-12"
+    });
+
+    let proposed = call(&app, "budgets.set", arguments.clone()).await;
+    let id = approval_id(&proposed);
+    expire_approval(&app, id).await;
+
+    let expired = queued_approval(&app, "budget-2026-12").await;
+    assert_eq!(expired.expires_at, 0, "the row the caller reads is expired");
+
+    app.scope(move || async move {
+        laravel::db::query!(
+            "UPDATE pending_approval SET decision = 'denied', expires_at = 0 WHERE id = {id}"
+        )
+        .statement()
+        .await
+        .expect("a human denies the row and its window closes");
+    })
+    .await;
+
+    let now = expired.created_at + 86_400;
+    let reopening = expired.clone();
+    let reopened = app
+        .scope(move || async move {
+            Approvals
+                .reopen(
+                    &reopening,
+                    None,
+                    r#"{"amount_minor":999999}"#,
+                    now,
+                    now + 86_400,
+                )
+                .await
+                .expect("the reopen is attempted")
+        })
+        .await;
+
+    assert!(!reopened, "a decided row is not reopened");
+    let queued = app.get("/api/approvals").await.assert_ok().json();
+    let queued = queued.as_array().expect("the approval queue");
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0]["state"], "denied");
+    assert_eq!(
+        queued[0]["parameters"]["amount_minor"], 50_000,
+        "the parameters the human decided stand"
+    );
+    assert_eq!(queued[0]["expires_at"], 0, "the closed window is not moved");
+    app.assert_database_count("budget", 0).await;
+}
+
+/// The same gap the other way round: a retry reopens the row before an older read of it gets to.
+/// The stale read must not overwrite the parameters and the window the first reopen wrote.
+#[laravel::test(app = boot)]
+async fn a_stale_reopen_leaves_the_row_a_concurrent_retry_already_reopened(app: Application) {
+    let food = food(&app).await;
+    let proposed = call(
+        &app,
+        "budgets.set",
+        json!({
+            "category_id": food,
+            "period": "2026-12",
+            "amount_minor": 50_000,
+            "currency": "EUR",
+            "idempotency_key": "budget-2026-12"
+        }),
+    )
+    .await;
+    let id = approval_id(&proposed);
+    expire_approval(&app, id).await;
+
+    let stale = queued_approval(&app, "budget-2026-12").await;
+    assert_eq!(stale.expires_at, 0, "the row the caller reads is expired");
+
+    let now = stale.created_at + 86_400;
+    let first = stale.clone();
+    let reopened = app
+        .scope(move || async move {
+            Approvals
+                .reopen(&first, None, r#"{"amount_minor":60000}"#, now, now + 86_400)
+                .await
+                .expect("the first reopen lands")
+        })
+        .await;
+    assert!(reopened, "an expired row nobody decided reopens");
+
+    let second = stale.clone();
+    let reopened = app
+        .scope(move || async move {
+            Approvals
+                .reopen(
+                    &second,
+                    None,
+                    r#"{"amount_minor":70000}"#,
+                    now,
+                    now + 86_400,
+                )
+                .await
+                .expect("the second reopen is attempted")
+        })
+        .await;
+
+    assert!(!reopened, "a row a retry already reopened is left alone");
+    let queued = app.get("/api/approvals").await.assert_ok().json();
+    let queued = queued.as_array().expect("the approval queue");
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0]["state"], "pending");
+    assert_eq!(
+        queued[0]["parameters"]["amount_minor"], 60_000,
+        "the parameters the first reopen wrote stand"
+    );
+    assert_eq!(queued[0]["expires_at"], now + 86_400);
+}
+
+/// A row whose window is still open is left to the human looking at it, however the caller reads it.
+#[laravel::test(app = boot)]
+async fn a_pending_approval_is_not_reopened(app: Application) {
+    let food = food(&app).await;
+    let proposed = call(
+        &app,
+        "budgets.set",
+        json!({
+            "category_id": food,
+            "period": "2026-12",
+            "amount_minor": 50_000,
+            "currency": "EUR",
+            "idempotency_key": "budget-2026-12"
+        }),
+    )
+    .await;
+    approval_id(&proposed);
+
+    let pending = queued_approval(&app, "budget-2026-12").await;
+    let now = pending.created_at + 3_600;
+    let reopening = pending.clone();
+    let reopened = app
+        .scope(move || async move {
+            Approvals
+                .reopen(
+                    &reopening,
+                    None,
+                    r#"{"amount_minor":999999}"#,
+                    now,
+                    now + 86_400,
+                )
+                .await
+                .expect("the reopen is attempted")
+        })
+        .await;
+
+    assert!(!reopened, "a row still waiting for a human is not reopened");
+    let queued = app.get("/api/approvals").await.assert_ok().json();
+    let queued = queued.as_array().expect("the approval queue");
+    assert_eq!(queued[0]["state"], "pending");
+    assert_eq!(queued[0]["parameters"]["amount_minor"], 50_000);
+    assert_eq!(queued[0]["created_at"], pending.created_at);
+    assert_eq!(queued[0]["expires_at"], pending.expires_at);
 }
 
 #[laravel::test(app = boot)]

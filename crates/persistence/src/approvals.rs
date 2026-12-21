@@ -6,7 +6,7 @@
 //! the operation and the last its parameters (GLOSSARY.md), so the mapping lives here.
 
 use laravel::db::{self, col, values};
-use penny_pilot_core::approvals::{Approval, Decision, expires_at};
+use penny_pilot_core::approvals::{Approval, ApprovalState, Decision};
 
 const COLUMNS: [&str; 8] = [
     "id",
@@ -120,27 +120,32 @@ impl Approvals {
         Ok(())
     }
 
-    /// Puts an approval whose window closed back in the queue under its client key, so the same
-    /// source event can be proposed again instead of being stuck behind a dead approval. A row
-    /// somebody already decided is left alone, and the report says whether this call reopened it.
+    /// Reopens a row whose window closed undecided, so its client key can propose the operation
+    /// again. `Approval::state` is the one rule for expired: a row it does not call expired is left
+    /// alone, and the update lands only while the row still carries the expiry that was read and
+    /// nobody decided it, so a decision or a concurrent reopen is never overwritten.
     pub async fn reopen(
         &self,
-        id: i64,
+        expired: &Approval,
         entity_id: Option<i64>,
         parameters: &str,
         now: i64,
+        expires_at: i64,
     ) -> laravel::Result<bool> {
-        let closes_at = expires_at(now);
+        if expired.state(now) != ApprovalState::Expired {
+            return Ok(false);
+        }
+
         let reopened = db::table("pending_approval")
-            .filter(col("id").eq(id))
+            .filter(col("id").eq(expired.id))
             .filter(col("decision").is_null())
-            .filter(col("expires_at").le(now))
+            .filter(col("expires_at").eq(expired.expires_at))
             .update(values! {
                 entity_id: entity_id,
                 proposed: parameters,
                 result: None::<String>,
                 created_at: now,
-                expires_at: closes_at
+                expires_at: expires_at
             })
             .await?;
 
