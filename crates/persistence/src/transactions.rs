@@ -200,6 +200,50 @@ impl Transactions {
         Ok(changed > 0)
     }
 
+    /// Marks a transaction as waiting for the model, so the review queue leaves it out until the
+    /// job reaches an answer (ADR-0007).
+    pub async fn mark_pending(&self, id: i64) -> laravel::Result<()> {
+        db::table("transaction")
+            .filter(col("id").eq(id))
+            .update(values! { categorization_pending: true })
+            .await?;
+
+        Ok(())
+    }
+
+    /// Clears the mark: the job reached an answer, or it failed for good and the transaction is
+    /// the user's to triage.
+    pub async fn clear_pending(&self, id: i64) -> laravel::Result<()> {
+        db::table("transaction")
+            .filter(col("id").eq(id))
+            .update(values! { categorization_pending: false })
+            .await?;
+
+        Ok(())
+    }
+
+    /// The transactions a person triages (ADR-0007): an income or expense with no category and
+    /// no splits, whose job already answered or failed. A transaction a job still waits on is
+    /// pending, not reviewable, so the two states never blur.
+    pub async fn review_queue(&self) -> laravel::Result<Vec<Transaction>> {
+        let rows = db::table("transaction")
+            .select(COLUMNS)
+            .filter(col("deleted_at").is_null())
+            .filter(col("category_id").is_null())
+            .filter(col("categorization_pending").eq(false))
+            .order_by("occurred_at")
+            .order_by("id")
+            .get::<Stored>()
+            .await?;
+
+        Ok(self
+            .assemble(rows)
+            .await?
+            .into_iter()
+            .filter(Transaction::needs_categorization)
+            .collect())
+    }
+
     /// Whether a stored row already carries this source transaction id, ignoring one
     /// transaction (the one being replaced). The unique index is the backstop; this check turns
     /// the common duplicate into a request error instead of a failed write.

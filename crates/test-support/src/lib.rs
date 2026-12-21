@@ -70,7 +70,11 @@ impl ModelProvider for FakeModel {
         "fake"
     }
 
-    fn classify(&self, _merchant: &str) -> BoxFuture<'_, Result<Suggestion>> {
+    fn classify(
+        &self,
+        _merchant: &str,
+        _categories: &[String],
+    ) -> BoxFuture<'_, Result<Suggestion>> {
         let failed = self
             .failures
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {

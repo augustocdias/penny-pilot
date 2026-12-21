@@ -98,6 +98,11 @@ fn key() -> Secret {
     Secret::new("test-key-1")
 }
 
+/// The categories the classifier is offered in these tests.
+fn categories() -> Vec<String> {
+    ["Food", "Leisure", "Transport"].map(str::to_owned).to_vec()
+}
+
 #[tokio::test]
 async fn no_configured_model_never_reaches_the_provider() {
     // Nothing may connect: the listener stays open for the whole test and never accepts.
@@ -114,7 +119,10 @@ async fn no_configured_model_never_reaches_the_provider() {
     assert_eq!(models.classifier().name(), "none");
     assert_eq!(models.reasoning().name(), "none");
     assert!(matches!(
-        models.classifier().classify("Continente").await,
+        models
+            .classifier()
+            .classify("Continente", &categories())
+            .await,
         Err(Error::ModelNotConfigured)
     ));
     assert!(matches!(
@@ -182,7 +190,7 @@ async fn openai_sends_structured_outputs() {
     );
     let suggestion = models
         .classifier()
-        .classify("Continente")
+        .classify("Continente", &categories())
         .await
         .expect("the suggestion");
 
@@ -200,6 +208,11 @@ async fn openai_sends_structured_outputs() {
         request.body["response_format"]["json_schema"]["schema"]["required"],
         json!(["category", "confidence"])
     );
+    // The categories go with the merchant, so the answer names one the app can place.
+    assert_eq!(
+        request.body["messages"][1]["content"],
+        "Merchant: Continente\nCategories: Food, Leisure, Transport"
+    );
     let bearer = format!("authorization: Bearer {}", key().expose());
     assert!(request.head.contains(&bearer), "{}", request.head);
 }
@@ -216,7 +229,7 @@ async fn anthropic_sends_a_json_schema_output_format() {
     );
     let suggestion = models
         .classifier()
-        .classify("Continente")
+        .classify("Continente", &categories())
         .await
         .expect("the suggestion");
 
@@ -234,6 +247,10 @@ async fn anthropic_sends_a_json_schema_output_format() {
         json!(["category", "confidence"])
     );
     assert!(request.body["system"].is_string(), "a system prompt");
+    assert_eq!(
+        request.body["messages"][0]["content"],
+        "Merchant: Continente\nCategories: Food, Leisure, Transport"
+    );
     let api_key = format!("x-api-key: {}", key().expose());
     assert!(request.head.contains(&api_key), "{}", request.head);
     assert!(
@@ -255,7 +272,7 @@ async fn ollama_asks_for_json_and_keeps_the_model_loaded() {
     );
     let suggestion = models
         .classifier()
-        .classify("Continente")
+        .classify("Continente", &categories())
         .await
         .expect("the suggestion");
 
@@ -267,6 +284,10 @@ async fn ollama_asks_for_json_and_keeps_the_model_loaded() {
     assert_eq!(request.body["format"], "json");
     assert_eq!(request.body["keep_alive"], "5m");
     assert_eq!(request.body["stream"], false);
+    assert_eq!(
+        request.body["messages"][1]["content"],
+        "Merchant: Continente\nCategories: Food, Leisure, Transport"
+    );
 }
 
 #[tokio::test]
@@ -372,7 +393,7 @@ async fn a_refused_call_is_a_backend_error() {
 
     let error = models
         .classifier()
-        .classify("Continente")
+        .classify("Continente", &categories())
         .await
         .expect_err("a failed call has no suggestion");
 
@@ -390,7 +411,7 @@ async fn a_confidence_outside_zero_to_one_is_refused() {
 
     let error = models
         .classifier()
-        .classify("Continente")
+        .classify("Continente", &categories())
         .await
         .expect_err("a confidence of 1.5 would pass every threshold");
 

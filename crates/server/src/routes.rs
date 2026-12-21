@@ -51,6 +51,8 @@ pub fn api(route: &mut Router) {
     route.post("/transactions", transactions::store);
     route.put("/transactions/{id}", transactions::update);
 
+    route.get("/review-queue", transactions::review_queue);
+
     route.get("/insights/weekly", insights::weekly);
 
     route.get("/scheduled-transactions", scheduled::index);

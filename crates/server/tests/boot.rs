@@ -128,7 +128,10 @@ async fn a_keychain_secret_never_renders_its_value(app: Application) {
 #[laravel::test(app = boot_with_fake_model)]
 async fn the_fake_model_adapter_answers_through_the_port(app: Application) -> laravel::Result<()> {
     let models = app.resolve::<Models>().await;
-    let suggestion = models.classifier().classify("Continente").await?;
+    let suggestion = models
+        .classifier()
+        .classify("Continente", &["Groceries".to_owned()])
+        .await?;
 
     assert_eq!(suggestion.category, "Groceries");
     assert_eq!(suggestion.confidence, 0.9);

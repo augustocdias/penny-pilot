@@ -2,8 +2,9 @@
 
 use laravel::validation::InvalidInput;
 use penny_pilot_core::Error;
+use penny_pilot_core::categories::Category;
 use penny_pilot_core::ports::ModelProvider;
-use penny_pilot_core::transactions::{NewTransaction, SourceFields, Transaction, TransactionType};
+use penny_pilot_core::transactions::{NewTransaction, Transaction, TransactionType};
 use penny_pilot_persistence::accounts::Accounts;
 use penny_pilot_persistence::categories::Categories;
 use penny_pilot_persistence::merchants::Merchants;
@@ -16,6 +17,11 @@ pub async fn list() -> laravel::Result<Vec<Transaction>> {
     Transactions.list().await
 }
 
+/// The uncategorized transactions a person triages, with the pending ones left out (ADR-0007).
+pub async fn review_queue() -> laravel::Result<Vec<Transaction>> {
+    Transactions.review_queue().await
+}
+
 pub async fn find(id: i64) -> Result<Transaction, ApiError> {
     Transactions.find(id).await?.ok_or(ApiError::Missing)
 }
@@ -25,6 +31,7 @@ pub async fn create(transaction: NewTransaction) -> Result<Transaction, ApiError
     check_source(&transaction, None).await?;
 
     let created = Transactions.create(&transaction).await?;
+    teach_rule(&created, true).await;
     enqueue_categorization(&created).await;
     notify_alerts(&created).await;
 
@@ -54,13 +61,16 @@ pub async fn replace(id: i64, transaction: NewTransaction) -> Result<Transaction
     let replaced = transaction.clone().into_transaction(id);
     // A replace runs the job again when the transaction still needs a category and either did
     // not need one before or carries text no run has seen yet (ADR-0007).
-    let reclassify = needs_categorization(&replaced)
-        && (!needs_categorization(&stored)
-            || classification_inputs(&stored) != classification_inputs(&replaced));
+    let reclassify = replaced.needs_categorization()
+        && (!stored.needs_categorization()
+            || stored.classification_inputs() != replaced.classification_inputs());
+    let corrected = stored.category_id != replaced.category_id;
 
     if !Transactions.replace(id, &transaction).await? {
         return Err(ApiError::Missing);
     }
+
+    teach_rule(&replaced, corrected).await;
 
     if reclassify {
         enqueue_categorization(&replaced).await;
@@ -97,12 +107,51 @@ async fn notify_alerts_after_categorization(transaction_id: i64) {
     }
 }
 
+/// A confirmation or a correction of a transaction's category teaches its merchant's rule, so
+/// the merchant's next transaction needs no model call (ADR-0008). A row whose category a person
+/// did not change leaves a newer rule alone; the latest answer wins. A transaction with no
+/// merchant or no category of its own teaches nothing.
+async fn teach_rule(transaction: &Transaction, changed: bool) {
+    let (Some(merchant_id), Some(category_id)) = (transaction.merchant_id, transaction.category_id)
+    else {
+        return;
+    };
+
+    match Merchants.rule(merchant_id).await {
+        Ok(Some(rule)) if rule.category_id == category_id => {}
+        Ok(Some(_)) if !changed => {}
+        Ok(_) => {
+            if let Err(error) = Merchants.save_rule(merchant_id, category_id).await {
+                tracing::error!(
+                    merchant_id,
+                    category_id,
+                    %error,
+                    "Could not teach the merchant rule"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::error!(merchant_id, %error, "Could not read the merchant rule");
+        }
+    }
+}
+
 /// One job per transaction that still needs a category (ADR-0007). Only the queue write happens
 /// here, never a model call, so saving stays fast. A queue failure is logged instead of failing
 /// a save that is already stored; the transaction then waits in the review queue.
 async fn enqueue_categorization(transaction: &Transaction) {
-    if !needs_categorization(transaction) {
+    if !transaction.needs_categorization() {
         return;
+    }
+
+    // Marked before the dispatch, so a worker that runs the job at once never clears a mark this
+    // request is still about to set.
+    if let Err(error) = Transactions.mark_pending(transaction.id).await {
+        tracing::error!(
+            transaction_id = transaction.id,
+            %error,
+            "Could not mark the transaction as pending categorization"
+        );
     }
 
     let dispatched = jobs::CategorizeTransaction {
@@ -117,27 +166,21 @@ async fn enqueue_categorization(transaction: &Transaction) {
             %error,
             "Could not enqueue auto-categorization"
         );
+
+        if let Err(error) = settled(transaction.id).await {
+            tracing::error!(
+                transaction_id = transaction.id,
+                %error,
+                "Could not clear the pending mark of a transaction with no job"
+            );
+        }
     }
 }
 
-/// Whether a transaction waits for a category: an income or expense without one and without
-/// split lines, which name their own categories (ADR-0002).
-fn needs_categorization(transaction: &Transaction) -> bool {
-    transaction.transaction_type != TransactionType::Transfer
-        && transaction.category_id.is_none()
-        && transaction.splits.is_empty()
-}
-
-/// What a rule or a model reads about a transaction, so a replace that changes none of it does
-/// not ask for a second run.
-fn classification_inputs(
-    transaction: &Transaction,
-) -> (Option<i64>, Option<&SourceFields>, Option<&str>) {
-    (
-        transaction.merchant_id,
-        transaction.source.as_ref(),
-        transaction.note.as_deref(),
-    )
+/// The transaction no longer waits for a model: its job reached an answer or failed for good, so
+/// the review queue shows it when no category landed (ADR-0007).
+pub async fn settled(transaction_id: i64) -> laravel::Result<()> {
+    Transactions.clear_pending(transaction_id).await
 }
 
 /// What one auto-categorization run did (ADR-0007).
@@ -147,6 +190,9 @@ pub enum Categorization {
     /// The run finished: the transaction carries a category now, or it stays uncategorized
     /// because the suggestion did not clear the threshold or named no live category.
     Done,
+    /// The transaction changed while the model answered, so this run writes nothing and the job
+    /// that replace enqueued owns the pending mark.
+    Superseded,
 }
 
 /// Categorizes one transaction from its merchant's rule or, failing that, the classifier's
@@ -162,7 +208,7 @@ pub async fn auto_categorize(
         return Ok(Categorization::Done);
     };
 
-    if !needs_categorization(&transaction) {
+    if !transaction.needs_categorization() {
         return Ok(Categorization::Done);
     }
 
@@ -179,7 +225,13 @@ pub async fn auto_categorize(
         return Ok(Categorization::Done);
     };
 
-    let suggestion = match classifier.classify(&text).await {
+    let categories = Categories.list().await?;
+    let named: Vec<String> = categories
+        .iter()
+        .map(|category| category.name.clone())
+        .collect();
+
+    let suggestion = match classifier.classify(&text, &named).await {
         Ok(suggestion) => suggestion,
         Err(Error::ModelNotConfigured) => return Ok(Categorization::Pending),
         Err(error) => return Err(error.into()),
@@ -189,7 +241,22 @@ pub async fn auto_categorize(
         return Ok(Categorization::Done);
     }
 
-    if let Some(category_id) = category_named(&suggestion.category).await? {
+    // A replace may have rewritten what this run classified while the model answered; that
+    // replace enqueued its own job, so this run writes nothing (ADR-0007).
+    let Some(fresh) = Transactions.find(transaction_id).await? else {
+        return Ok(Categorization::Done);
+    };
+
+    if fresh.classification_inputs() != transaction.classification_inputs() {
+        tracing::info!(
+            transaction_id,
+            "The transaction changed while the model answered; its new job decides"
+        );
+
+        return Ok(Categorization::Superseded);
+    }
+
+    if let Some(category_id) = category_named(&categories, &suggestion.category) {
         Transactions
             .set_category(transaction_id, category_id)
             .await?;
@@ -243,17 +310,15 @@ async fn merchant_text(transaction: &Transaction) -> laravel::Result<Option<Stri
 
 /// The one live category a suggestion names, matched without regard to case or padding. A name
 /// that is unknown or shared by several categories answers nothing, so nothing is guessed.
-async fn category_named(name: &str) -> laravel::Result<Option<i64>> {
+fn category_named(categories: &[Category], name: &str) -> Option<i64> {
     let name = name.trim().to_lowercase();
-    let mut matched = Categories
-        .list()
-        .await?
-        .into_iter()
+    let mut matched = categories
+        .iter()
         .filter(|category| category.name.to_lowercase() == name);
 
     match (matched.next(), matched.next()) {
-        (Some(category), None) => Ok(Some(category.id)),
-        _ => Ok(None),
+        (Some(category), None) => Some(category.id),
+        _ => None,
     }
 }
 

@@ -83,6 +83,12 @@ pub async fn index() -> laravel::Result<Json<Vec<Transaction>>> {
     Ok(Json(service::list().await?))
 }
 
+/// The uncategorized transactions a person triages (ADR-0007); the ones a job still waits on
+/// stay out of it.
+pub async fn review_queue() -> laravel::Result<Json<Vec<Transaction>>> {
+    Ok(Json(service::review_queue().await?))
+}
+
 pub async fn show(Params(id): Params<i64>) -> laravel::Result<Json<Transaction>> {
     Ok(Json(service::find(id).await?))
 }

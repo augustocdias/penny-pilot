@@ -232,6 +232,22 @@ impl Transaction {
             .sign()
             .map(|sign| i64::from(sign) * self.amount_minor)
     }
+
+    /// Whether the transaction waits for a category: an income or expense without one and
+    /// without split lines, which name their own categories (ADR-0002). A transfer leg is
+    /// never categorized here.
+    pub fn needs_categorization(&self) -> bool {
+        self.transaction_type != TransactionType::Transfer
+            && self.category_id.is_none()
+            && self.splits.is_empty()
+    }
+
+    /// What a merchant rule or a model reads about the transaction. Two reads with equal inputs
+    /// name the same text, so an answer about one applies to the other; a run that classified
+    /// one writes nothing for a read that differs.
+    pub fn classification_inputs(&self) -> (Option<i64>, Option<&SourceFields>, Option<&str>) {
+        (self.merchant_id, self.source.as_ref(), self.note.as_deref())
+    }
 }
 
 #[cfg(test)]
@@ -396,6 +412,70 @@ mod tests {
         assert_eq!(
             parse_occurred_at("19/12/2026").unwrap_err().field,
             "occurred_at"
+        );
+    }
+
+    #[test]
+    fn only_an_income_or_expense_without_a_category_waits_for_one() {
+        let waiting = expense(None)
+            .validate()
+            .expect("a valid expense")
+            .into_transaction(1);
+        let categorized = expense(Some(1))
+            .validate()
+            .expect("a valid expense")
+            .into_transaction(2);
+        let split = Transaction {
+            splits: vec![SplitLine {
+                category_id: 1,
+                amount_minor: 5000,
+            }],
+            ..waiting.clone()
+        };
+        let leg = Transaction {
+            transaction_type: TransactionType::Transfer,
+            ..waiting.clone()
+        };
+
+        assert!(waiting.needs_categorization());
+        assert!(!categorized.needs_categorization());
+        assert!(!split.needs_categorization());
+        assert!(!leg.needs_categorization());
+    }
+
+    #[test]
+    fn a_different_note_or_merchant_is_different_text_for_a_rule_or_a_model() {
+        let original = expense(None)
+            .validate()
+            .expect("a valid expense")
+            .into_transaction(1);
+        let noted = Transaction {
+            note: Some("STARBUCKS #04728".to_owned()),
+            ..original.clone()
+        };
+        let with_merchant = Transaction {
+            merchant_id: Some(7),
+            ..noted.clone()
+        };
+        let with_source = Transaction {
+            source: Some(SourceFields {
+                name: Some("CONTINENTE".to_owned()),
+                ..SourceFields::default()
+            }),
+            ..with_merchant.clone()
+        };
+
+        assert_ne!(
+            original.classification_inputs(),
+            noted.classification_inputs()
+        );
+        assert_ne!(
+            noted.classification_inputs(),
+            with_merchant.classification_inputs()
+        );
+        assert_ne!(
+            with_merchant.classification_inputs(),
+            with_source.classification_inputs()
         );
     }
 

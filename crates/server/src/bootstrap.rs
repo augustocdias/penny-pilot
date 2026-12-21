@@ -473,6 +473,17 @@ pub fn configure_with(
             // apply the pragmas the URL asks for.
             laravel::db::query!("SELECT 1").statement().await?;
 
+            // A parked job waits 15 minutes between polls, and a start that brings a model
+            // should not (ADR-0007). A database without its tables yet has no job to wake, so a
+            // failure here is logged instead of stopping the start.
+            if let Err(error) = crate::transactions::jobs::reconcile_pending().await {
+                tracing::warn!(%error, "Could not settle pending marks with no job");
+            }
+
+            if let Err(error) = crate::transactions::jobs::wake_parked().await {
+                tracing::warn!(%error, "Could not wake parked categorization jobs");
+            }
+
             Ok(())
         })
         .with_services(move |services| {

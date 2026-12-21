@@ -189,8 +189,19 @@ fn suggestion_schema() -> Value {
 }
 
 const CLASSIFY_SYSTEM: &str = "You categorize bank transactions. Answer with one JSON object \
-    {\"category\": <category name>, \"confidence\": <0 to 1>} and nothing else. The confidence is \
-    your own certainty in the category.";
+    {\"category\": <category name>, \"confidence\": <0 to 1>} and nothing else. The category is one \
+    of the categories the user has, spelled as given. The confidence is your own certainty in \
+    the category.";
+
+/// The classifier's question: the merchant and the categories the answer may name, so the model
+/// picks one the app can place instead of inventing a name (ADR-0006).
+fn classify_prompt(merchant: &str, categories: &[String]) -> String {
+    format!(
+        "Merchant: {}\nCategories: {}",
+        merchant.trim(),
+        categories.join(", ")
+    )
+}
 
 const ANSWER_SYSTEM: &str = "You answer questions about the user's own budget. Be brief and \
     name the amounts and currencies you use.";
@@ -337,12 +348,12 @@ impl ModelProvider for Openai {
         "openai"
     }
 
-    fn classify(&self, merchant: &str) -> BoxFuture<'_, Result<Suggestion>> {
+    fn classify(&self, merchant: &str, categories: &[String]) -> BoxFuture<'_, Result<Suggestion>> {
         let body = json!({
             "model": self.model,
             "messages": [
                 { "role": "system", "content": CLASSIFY_SYSTEM },
-                { "role": "user", "content": merchant },
+                { "role": "user", "content": classify_prompt(merchant, categories) },
             ],
             "response_format": {
                 "type": "json_schema",
@@ -435,14 +446,14 @@ impl ModelProvider for Anthropic {
         "anthropic"
     }
 
-    fn classify(&self, merchant: &str) -> BoxFuture<'_, Result<Suggestion>> {
+    fn classify(&self, merchant: &str, categories: &[String]) -> BoxFuture<'_, Result<Suggestion>> {
         // Forced tool use answers 400 on the newest Claude models, so the schema goes
         // through structured outputs, which every model accepts.
         let body = json!({
             "model": self.model,
             "max_tokens": 1024,
             "system": CLASSIFY_SYSTEM,
-            "messages": [{ "role": "user", "content": merchant }],
+            "messages": [{ "role": "user", "content": classify_prompt(merchant, categories) }],
             "output_config": {
                 "format": {
                     "type": "json_schema",
@@ -509,13 +520,13 @@ impl ModelProvider for Ollama {
         "ollama"
     }
 
-    fn classify(&self, merchant: &str) -> BoxFuture<'_, Result<Suggestion>> {
+    fn classify(&self, merchant: &str, categories: &[String]) -> BoxFuture<'_, Result<Suggestion>> {
         // JSON mode, plus a keep-alive so the local model stays loaded between transactions.
         let body = json!({
             "model": self.model,
             "messages": [
                 { "role": "system", "content": CLASSIFY_SYSTEM },
-                { "role": "user", "content": merchant },
+                { "role": "user", "content": classify_prompt(merchant, categories) },
             ],
             "stream": false,
             "format": "json",

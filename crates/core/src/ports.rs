@@ -24,8 +24,9 @@ pub struct Suggestion {
 pub trait ModelProvider: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 
-    /// Classify a canonical merchant name.
-    fn classify(&self, merchant: &str) -> BoxFuture<'_, Result<Suggestion>>;
+    /// Classify a canonical merchant name against the categories the user has, so the answer
+    /// names one of them instead of a name the app cannot place.
+    fn classify(&self, merchant: &str, categories: &[String]) -> BoxFuture<'_, Result<Suggestion>>;
 
     /// Write the query behind a plain-language question, which the app answers from its own
     /// data (ADR-0003). `today` is what "last month" counts back from.
@@ -49,7 +50,11 @@ impl ModelProvider for NotConfigured {
         "none"
     }
 
-    fn classify(&self, _merchant: &str) -> BoxFuture<'_, Result<Suggestion>> {
+    fn classify(
+        &self,
+        _merchant: &str,
+        _categories: &[String],
+    ) -> BoxFuture<'_, Result<Suggestion>> {
         Box::pin(async { Err(Error::ModelNotConfigured) })
     }
 
