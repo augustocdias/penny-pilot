@@ -1,14 +1,17 @@
 //! The approval queue: `pending_approval` rows as `core::approvals::Approval` (ADR-0011). A row is
 //! written when a `confirm`-level agent operation arrives, decided by a human, and filled with the
 //! result of the run so a retry replays it.
+//!
+//! The spec's columns are `entity_type`, `entity_id` and `proposed`; the domain calls the first
+//! the operation and the last its parameters (GLOSSARY.md), so the mapping lives here.
 
 use laravel::db::{self, col, values};
 use penny_pilot_core::approvals::{Approval, Decision};
 
 const COLUMNS: [&str; 8] = [
     "id",
-    "operation",
-    "parameters",
+    "entity_type",
+    "proposed",
     "idempotency_key",
     "decision",
     "result",
@@ -30,11 +33,11 @@ type Stored = (
 pub struct Approvals;
 
 impl Approvals {
-    /// Stores the operation an agent proposed and returns its id, or the id of the approval the
-    /// same client key already queued.
+    /// Stores the operation an agent proposed and returns its id.
     pub async fn insert(
         &self,
         operation: &str,
+        entity_id: Option<i64>,
         parameters: &str,
         idempotency_key: Option<&str>,
         created_at: i64,
@@ -43,8 +46,9 @@ impl Approvals {
         let id = db::table("pending_approval")
             .insert_get_id(
                 values! {
-                    operation: operation,
-                    parameters: parameters,
+                    entity_type: operation,
+                    entity_id: entity_id,
+                    proposed: parameters,
                     idempotency_key: idempotency_key,
                     created_at: created_at,
                     expires_at: expires_at
@@ -75,7 +79,7 @@ impl Approvals {
     ) -> laravel::Result<Option<Approval>> {
         let row = db::table("pending_approval")
             .select(COLUMNS)
-            .filter(col("operation").eq(operation))
+            .filter(col("entity_type").eq(operation))
             .filter(col("idempotency_key").eq(idempotency_key))
             .first::<Stored>()
             .await?;
@@ -111,6 +115,31 @@ impl Approvals {
         db::table("pending_approval")
             .filter(col("id").eq(id))
             .update(values! { result: result })
+            .await?;
+
+        Ok(())
+    }
+
+    /// Puts a decision the window closed back in the queue under its client key, so the same
+    /// source event can be proposed again instead of being stuck behind a dead approval.
+    pub async fn reopen(
+        &self,
+        id: i64,
+        entity_id: Option<i64>,
+        parameters: &str,
+        created_at: i64,
+        expires_at: i64,
+    ) -> laravel::Result<()> {
+        db::table("pending_approval")
+            .filter(col("id").eq(id))
+            .update(values! {
+                entity_id: entity_id,
+                proposed: parameters,
+                decision: None::<String>,
+                result: None::<String>,
+                created_at: created_at,
+                expires_at: expires_at
+            })
             .await?;
 
         Ok(())

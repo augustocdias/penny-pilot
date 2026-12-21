@@ -7,6 +7,7 @@ use std::sync::Arc;
 use laravel::Application;
 use laravel::testing::prelude::*;
 use penny_pilot_adapters::model::Models;
+use penny_pilot_core::agent;
 use penny_pilot_core::ports::SecretStore;
 use penny_pilot_server::bootstrap::{AppConfig, configure_with};
 use penny_pilot_test_support::FakeSecretStore;
@@ -60,6 +61,21 @@ fn tool<'a>(tools: &'a [serde_json::Value], name: &str) -> Option<&'a serde_json
     tools.iter().find(|tool| tool["name"] == name)
 }
 
+/// The id of the seeded `Food` category.
+async fn food(app: &Application) -> i64 {
+    app.get("/api/categories")
+        .await
+        .assert_ok()
+        .json()
+        .as_array()
+        .expect("a list of categories")
+        .iter()
+        .find(|category| category["name"] == "Food")
+        .expect("the seeded Food category")["id"]
+        .as_i64()
+        .expect("the category id")
+}
+
 async fn account(app: &Application, name: &str) -> i64 {
     app.post("/api/accounts")
         .json(json!({ "name": name, "type": "checking", "currency": "EUR" }))
@@ -81,6 +97,29 @@ async fn call(app: &Application, tool: &str, arguments: serde_json::Value) -> se
         .clone()
 }
 
+/// Closes one approval's window, so the test sees an expiry without waiting a day.
+async fn expire_approval(app: &Application, id: i64) {
+    app.scope(move || async move {
+        laravel::db::query!("UPDATE pending_approval SET expires_at = 0 WHERE id = {id}")
+            .statement()
+            .await
+            .expect("the window closes");
+    })
+    .await;
+}
+
+/// Moves every stored transaction two days into the past, so the 24-hour natural-key window
+/// misses and a replay can only be answered by a client key or a source transaction id.
+async fn age_transactions(app: &Application) {
+    app.scope(|| async {
+        laravel::db::query!(r#"UPDATE "transaction" SET created_at = datetime('now', '-2 days')"#)
+            .statement()
+            .await
+            .expect("the rows age");
+    })
+    .await;
+}
+
 fn approval_id(result: &serde_json::Value) -> i64 {
     result["structuredContent"]["approval_id"]
         .as_i64()
@@ -100,7 +139,14 @@ async fn transactions(app: &Application) -> Vec<serde_json::Value> {
 #[laravel::test(app = boot)]
 async fn every_listed_tool_carries_its_trust_level_and_never_tools_are_absent(app: Application) {
     let listed = tools(&app).await;
-    assert!(listed.len() >= 30, "the API surface is mirrored");
+    let mut listed_names: Vec<_> = listed
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a tool name").to_owned())
+        .collect();
+    let mut exposed: Vec<_> = agent::exposed().map(|tool| tool.name.to_owned()).collect();
+    listed_names.sort();
+    exposed.sort();
+    assert_eq!(listed_names, exposed, "every exposed tool is listed once");
 
     for tool in &listed {
         let trust = tool["annotations"]["penny_pilot/trust"]
@@ -184,18 +230,7 @@ async fn a_confirm_operation_waits_for_a_human_and_runs_only_once_approved(app: 
 
 #[laravel::test(app = boot)]
 async fn an_approval_nobody_decided_expires_after_24_hours(app: Application) {
-    let food = app
-        .get("/api/categories")
-        .await
-        .assert_ok()
-        .json()
-        .as_array()
-        .expect("a list of categories")
-        .iter()
-        .find(|category| category["name"] == "Food")
-        .expect("the seeded Food category")["id"]
-        .as_i64()
-        .expect("the category id");
+    let food = food(&app).await;
 
     let proposed = call(
         &app,
@@ -241,18 +276,7 @@ async fn an_approval_nobody_decided_expires_after_24_hours(app: Application) {
 
 #[laravel::test(app = boot)]
 async fn a_denied_operation_never_runs(app: Application) {
-    let food = app
-        .get("/api/categories")
-        .await
-        .assert_ok()
-        .json()
-        .as_array()
-        .expect("a list of categories")
-        .iter()
-        .find(|category| category["name"] == "Food")
-        .expect("the seeded Food category")["id"]
-        .as_i64()
-        .expect("the category id");
+    let food = food(&app).await;
 
     let proposed = call(
         &app,
@@ -278,6 +302,64 @@ async fn a_denied_operation_never_runs(app: Application) {
 }
 
 #[laravel::test(app = boot)]
+async fn an_expired_proposal_is_proposed_again_by_the_same_client_key(app: Application) {
+    let food = food(&app).await;
+    let arguments = json!({
+        "category_id": food,
+        "period": "2026-12",
+        "amount_minor": 50_000,
+        "currency": "EUR",
+        "idempotency_key": "budget-2026-12"
+    });
+
+    let first = call(&app, "budgets.set", arguments.clone()).await;
+    let id = approval_id(&first);
+    expire_approval(&app, id).await;
+
+    let second = call(&app, "budgets.set", arguments).await;
+
+    assert_eq!(
+        approval_id(&second),
+        id,
+        "the key's row is the one reopened"
+    );
+    let queued = app.get("/api/approvals").await.assert_ok().json();
+    let queued = queued.as_array().expect("the approval queue");
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0]["state"], "pending");
+    assert_eq!(
+        queued[0]["expires_at"].as_i64().expect("an expiry")
+            - queued[0]["created_at"].as_i64().expect("a start"),
+        86_400,
+        "a reopened approval waits a fresh day"
+    );
+}
+
+#[laravel::test(app = boot)]
+async fn an_approved_proposal_retried_with_its_client_key_runs(app: Application) {
+    let food = food(&app).await;
+    let arguments = json!({
+        "category_id": food,
+        "period": "2026-12",
+        "amount_minor": 50_000,
+        "currency": "EUR",
+        "idempotency_key": "budget-2026-12"
+    });
+
+    let proposed = call(&app, "budgets.set", arguments.clone()).await;
+    let id = approval_id(&proposed);
+    app.post(format!("/api/approvals/{id}/approve"))
+        .await
+        .assert_ok();
+
+    let ran = call(&app, "budgets.set", arguments).await;
+
+    assert_eq!(ran["isError"], false);
+    assert_eq!(ran["structuredContent"]["amount_minor"], 50_000);
+    app.assert_database_count("budget", 1).await;
+}
+
+#[laravel::test(app = boot)]
 async fn a_replayed_write_with_the_same_client_key_answers_the_first_result(app: Application) {
     let everyday = account(&app, "Everyday").await;
     let arguments = json!({
@@ -290,14 +372,17 @@ async fn a_replayed_write_with_the_same_client_key_answers_the_first_result(app:
     });
 
     let first = call(&app, "transactions.create", arguments.clone()).await;
+    assert_eq!(first["isError"], false);
+    age_transactions(&app).await;
+
     let second = call(&app, "transactions.create", arguments).await;
 
-    assert_eq!(first["isError"], false);
     assert_eq!(
-        first["structuredContent"]["id"],
-        second["structuredContent"]["id"]
+        first["structuredContent"]["id"], second["structuredContent"]["id"],
+        "the client key answers the first result whatever the window"
     );
     app.assert_database_count("transaction", 1).await;
+    app.assert_database_count("idempotency_key", 1).await;
 }
 
 #[laravel::test(app = boot)]
@@ -349,6 +434,63 @@ async fn a_replayed_write_without_a_key_matches_the_natural_key_for_a_day(app: A
 }
 
 #[laravel::test(app = boot)]
+async fn a_different_type_or_a_write_without_a_merchant_is_recorded_on_its_own(app: Application) {
+    let everyday = account(&app, "Everyday").await;
+    let merchant = app
+        .post("/api/merchants")
+        .json(json!({ "name": "Starbucks" }))
+        .await
+        .assert_created()
+        .json()["id"]
+        .as_i64()
+        .expect("the merchant id");
+
+    let expense = call(
+        &app,
+        "transactions.create",
+        json!({
+            "type": "expense",
+            "amount_minor": 4_999,
+            "occurred_at": "2026-12-19",
+            "account_id": everyday,
+            "merchant_id": merchant
+        }),
+    )
+    .await;
+    let income = call(
+        &app,
+        "transactions.create",
+        json!({
+            "type": "income",
+            "amount_minor": 4_999,
+            "occurred_at": "2026-12-19",
+            "account_id": everyday,
+            "merchant_id": merchant
+        }),
+    )
+    .await;
+    assert_eq!(income["isError"], false);
+    assert_ne!(
+        income["structuredContent"]["id"], expense["structuredContent"]["id"],
+        "a refund is not the purchase it refunds"
+    );
+
+    let cash = json!({
+        "type": "expense",
+        "amount_minor": 5_000,
+        "occurred_at": "2026-12-19",
+        "account_id": everyday
+    });
+    let first = call(&app, "transactions.create", cash.clone()).await;
+    let second = call(&app, "transactions.create", cash).await;
+    assert_ne!(
+        second["structuredContent"]["id"], first["structuredContent"]["id"],
+        "a second cash withdrawal without a merchant is recorded"
+    );
+    assert_eq!(transactions(&app).await.len(), 4);
+}
+
+#[laravel::test(app = boot)]
 async fn a_replayed_source_transaction_id_answers_its_row(app: Application) {
     let everyday = account(&app, "Everyday").await;
     let arguments = json!({
@@ -360,12 +502,14 @@ async fn a_replayed_source_transaction_id_answers_its_row(app: Application) {
     });
 
     let first = call(&app, "transactions.create", arguments.clone()).await;
+    assert_eq!(first["isError"], false);
+    age_transactions(&app).await;
+
     let second = call(&app, "transactions.create", arguments).await;
 
-    assert_eq!(first["isError"], false);
     assert_eq!(
-        first["structuredContent"]["id"],
-        second["structuredContent"]["id"]
+        first["structuredContent"]["id"], second["structuredContent"]["id"],
+        "a source transaction id answers its row past the window"
     );
     assert_eq!(transactions(&app).await.len(), 1);
 }

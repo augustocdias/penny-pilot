@@ -286,26 +286,31 @@ impl Transactions {
     /// The live transaction recorded since `since` that matches `candidate` on account, amount
     /// and merchant: the natural key a replay without a client key is caught by (ADR-0011).
     ///
-    /// limit: a same-amount purchase at the same merchant within the window replays as one write,
-    /// as the natural key is defined; revisit if agents record repeated small purchases.
+    /// The type is part of the key and a write that names no merchant has none, so a refund after
+    /// the matching purchase, or a second cash withdrawal, is recorded instead of swallowed.
+    ///
+    /// limit: two same-amount purchases at the same merchant inside the window replay as one
+    /// write, as the natural key is defined; revisit if agents record repeated small purchases.
     pub async fn replay_match(
         &self,
         candidate: &NewTransaction,
         since: &str,
     ) -> laravel::Result<Option<Transaction>> {
-        let mut query = db::table("transaction")
+        let Some(merchant_id) = candidate.merchant_id else {
+            return Ok(None);
+        };
+
+        let row = db::table("transaction")
             .select(COLUMNS)
             .filter(col("deleted_at").is_null())
             .filter(col("account_id").eq(candidate.account_id))
             .filter(col("amount_minor").eq(candidate.amount_minor))
-            .filter(col("created_at").ge(since));
-
-        query = match candidate.merchant_id {
-            Some(merchant_id) => query.filter(col("merchant_id").eq(merchant_id)),
-            None => query.filter(col("merchant_id").is_null()),
-        };
-
-        let row = query.order_by("id").first::<Stored>().await?;
+            .filter(col("merchant_id").eq(merchant_id))
+            .filter(col("transaction_type").eq(candidate.transaction_type.as_str()))
+            .filter(col("created_at").ge(since))
+            .order_by("id")
+            .first::<Stored>()
+            .await?;
         let Some(row) = row else {
             return Ok(None);
         };

@@ -11,8 +11,6 @@
 //! a client that waits for server-initiated messages reconnects instead; revisit when a client
 //! needs streaming.
 
-use std::sync::Arc;
-
 use chrono::{Duration, NaiveDate, Utc};
 use laravel::container::Inject;
 use laravel::prelude::*;
@@ -20,7 +18,6 @@ use penny_pilot_core::Violation;
 use penny_pilot_core::agent::{self, Tool, Trust};
 use penny_pilot_core::approvals::{self, Approval, ApprovalState};
 use penny_pilot_core::budgets::Period;
-use penny_pilot_core::ports::SecretStore;
 use penny_pilot_core::transactions::SourceFields;
 use penny_pilot_persistence::approvals::Approvals;
 use penny_pilot_persistence::idempotency::Idempotency;
@@ -38,24 +35,20 @@ use crate::config;
 use crate::error::ApiError;
 use crate::insights;
 use crate::merchants;
-use crate::onboarding::{self, BackupInput, ProviderInput};
+use crate::onboarding::{self, BackupInput};
 use crate::transactions::{self, TransactionInput};
 use crate::transfers::{self, FillInput, TransferInput};
 use crate::webhooks;
 
 /// Answers one JSON-RPC message. Every call, including a refused one, answers 200 with the
 /// protocol's own envelope.
-pub async fn handle(
-    config: Inject<AppConfig>,
-    secrets: Inject<Arc<dyn SecretStore>>,
-    request: Request,
-) -> laravel::Result<Json<Value>> {
+pub async fn handle(config: Inject<AppConfig>, request: Request) -> laravel::Result<Json<Value>> {
     let body: Value = request.parse()?;
 
-    Ok(Json(answer(&config, &secrets, body).await))
+    Ok(Json(answer(&config, body).await))
 }
 
-async fn answer(config: &AppConfig, secrets: &Arc<dyn SecretStore>, body: Value) -> Value {
+async fn answer(config: &AppConfig, body: Value) -> Value {
     let id = body.get("id").cloned().unwrap_or(Value::Null);
 
     let Some(method) = body.get("method").and_then(Value::as_str) else {
@@ -76,7 +69,7 @@ async fn answer(config: &AppConfig, secrets: &Arc<dyn SecretStore>, body: Value)
                 .cloned()
                 .unwrap_or_else(|| json!({}));
 
-            answered(id, call(config, secrets, name, arguments).await)
+            answered(id, call(config, name, arguments).await)
         }
         other => protocol_error(
             id,
@@ -116,12 +109,7 @@ fn tools() -> Vec<Value> {
 
 /// Calls one tool. The two control arguments — `idempotency_key` and `approval_id` — are read
 /// here and never reach the operation.
-async fn call(
-    config: &AppConfig,
-    secrets: &Arc<dyn SecretStore>,
-    name: &str,
-    arguments: Value,
-) -> Value {
+async fn call(config: &AppConfig, name: &str, arguments: Value) -> Value {
     let Some(tool) = agent::find(name) else {
         return refused(format!("No tool is named `{name}`."));
     };
@@ -141,8 +129,10 @@ async fn call(
         .and_then(|value| value.as_str().map(str::to_owned));
     let arguments = Value::Object(arguments);
 
-    if let Some(id) = approval_id {
-        return retry(config, secrets, tool, id).await;
+    if let Some(id) = approval_id
+        && tool.trust == Trust::Confirm
+    {
+        return retry(config, tool, id).await;
     }
 
     if !tool.read_only
@@ -156,10 +146,10 @@ async fn call(
     }
 
     if tool.trust == Trust::Confirm {
-        return propose(tool, client_key.as_deref(), arguments).await;
+        return propose(config, tool, client_key.as_deref(), arguments).await;
     }
 
-    match execute(tool, arguments, config, secrets).await {
+    match execute(tool, arguments, config).await {
         Ok(value) => {
             if !tool.read_only
                 && let Some(key) = client_key.as_deref()
@@ -177,36 +167,71 @@ async fn call(
 }
 
 /// Stores a `confirm` operation in the approval queue and answers the id the agent retries with.
-/// The same client key reuses the approval it already queued, so a duplicate request does not
-/// ask the human twice.
-async fn propose(tool: &Tool, client_key: Option<&str>, arguments: Value) -> Value {
+/// The same client key reuses the approval it already queued, so a duplicate request does not ask
+/// the human twice; an approval somebody already released runs, and one whose window closed is
+/// proposed again rather than leaving the key stuck behind a dead row.
+async fn propose(
+    config: &AppConfig,
+    tool: &Tool,
+    client_key: Option<&str>,
+    arguments: Value,
+) -> Value {
+    let entity_id = arguments.get("id").and_then(Value::as_i64);
+    let created_at = now();
+    let expires_at = approvals::expires_at(created_at);
+
     if let Some(key) = client_key {
-        match Approvals.find_by_key(tool.name, key).await {
-            Ok(Some(approval)) => return waiting(&approval, now()),
-            Ok(None) => {}
+        let queued = match Approvals.find_by_key(tool.name, key).await {
+            Ok(queued) => queued,
             Err(error) => return refused(error.to_string()),
+        };
+
+        if let Some(approval) = queued {
+            match approval.state(created_at) {
+                ApprovalState::Approved => return retry(config, tool, approval.id).await,
+                ApprovalState::Pending => return waiting(&approval, created_at),
+                ApprovalState::Expired | ApprovalState::Denied => {
+                    if let Err(error) = Approvals
+                        .reopen(
+                            approval.id,
+                            entity_id,
+                            &arguments.to_string(),
+                            created_at,
+                            expires_at,
+                        )
+                        .await
+                    {
+                        return refused(error.to_string());
+                    }
+
+                    return needs_approval(approval.id, expires_at);
+                }
+            }
         }
     }
 
-    let created_at = now();
     match Approvals
         .insert(
             tool.name,
+            entity_id,
             &arguments.to_string(),
             client_key,
             created_at,
-            approvals::expires_at(created_at),
+            expires_at,
         )
         .await
     {
-        Ok(id) => needs_approval(id, approvals::expires_at(created_at)),
+        Ok(id) => needs_approval(id, expires_at),
         Err(error) => refused(error.to_string()),
     }
 }
 
 /// Runs an approved operation from the parameters it was proposed with, so a retry cannot swap in
 /// different ones. What the run answered is stored on the approval, so a second retry reads it.
-async fn retry(config: &AppConfig, secrets: &Arc<dyn SecretStore>, tool: &Tool, id: i64) -> Value {
+///
+/// limit: two retries that arrive at once both find no result and both run, as no claim is taken;
+/// revisit if an MCP client retries in parallel rather than after a timeout.
+async fn retry(config: &AppConfig, tool: &Tool, id: i64) -> Value {
     let approval = match Approvals.find(id).await {
         Ok(Some(approval)) => approval,
         Ok(None) => return refused(format!("No approval has id {id}.")),
@@ -235,7 +260,7 @@ async fn retry(config: &AppConfig, secrets: &Arc<dyn SecretStore>, tool: &Tool, 
             tool.name
         )),
         ApprovalState::Approved => {
-            match execute(tool, queue::parse(&approval.parameters), config, secrets).await {
+            match execute(tool, queue::parse(&approval.parameters), config).await {
                 Ok(value) => {
                     if let Err(error) = Approvals.save_result(id, &value.to_string()).await {
                         return refused(error.to_string());
@@ -317,12 +342,7 @@ impl Refused {
 }
 
 /// One tool call, dispatched to the use-case the REST handler calls too (ADR-0013).
-async fn execute(
-    tool: &Tool,
-    arguments: Value,
-    config: &AppConfig,
-    secrets: &Arc<dyn SecretStore>,
-) -> Result<Value, Refused> {
+async fn execute(tool: &Tool, arguments: Value, config: &AppConfig) -> Result<Value, Refused> {
     match tool.name {
         "accounts.list" => value(accounts::service::list().await?),
         "accounts.show" => value(accounts::service::find(id(&arguments, "id")?).await?),
@@ -335,7 +355,6 @@ async fn execute(
             let input: accounts::AccountInput = decode(&arguments)?;
             value(accounts::service::replace(id, input.into_new()?).await?)
         }
-        "accounts.delete" => value(accounts::service::delete(id(&arguments, "id")?).await?),
         "categories.list" => value(categories::service::list().await?),
         "categories.show" => {
             let found = categories::service::find(id(&arguments, "id")?)
@@ -448,10 +467,6 @@ async fn execute(
             value(insights::service::weekly(currency, as_of, rollover).await?)
         }
         "onboarding.show" => value(onboarding::first_run(config).await?),
-        "onboarding.provider" => {
-            let input: ProviderInput = decode(&arguments)?;
-            value(onboarding::configure_provider(config, secrets, input).await?)
-        }
         "onboarding.backup" => {
             let input: BackupInput = decode(&arguments)?;
             value(onboarding::save_backup_location(config, input).await?)
@@ -555,7 +570,8 @@ fn refused(message: impl Into<String>) -> Value {
 /// surface reads itself.
 fn schema(name: &str) -> Value {
     let object = |properties: Value, required: &[&str]| json!({ "type": "object", "properties": properties, "required": required });
-    let write = |properties: Value, required: &[&str]| {
+    // Every mutating call accepts a client key; only a `confirm` call accepts an approval id.
+    let write = |properties: Value, required: &[&str], trust: Trust| {
         let Value::Object(mut properties) = properties else {
             unreachable!("a schema's properties are an object");
         };
@@ -566,33 +582,42 @@ fn schema(name: &str) -> Value {
                 "description": "A client key; a repeated call with the same key answers the first result.",
             }),
         );
-        properties.insert(
-            "approval_id".to_owned(),
-            json!({
-                "type": "integer",
-                "description": "The approval id to retry with once a human approved this operation.",
-            }),
-        );
+        if trust == Trust::Confirm {
+            properties.insert(
+                "approval_id".to_owned(),
+                json!({
+                    "type": "integer",
+                    "description": "The approval id to retry with once a human approved this operation.",
+                }),
+            );
+        }
 
         object(Value::Object(properties), required)
     };
 
     match name {
-        "accounts.create" => write(account_fields(), &["name", "type", "currency"]),
+        "accounts.create" => write(
+            account_fields(),
+            &["name", "type", "currency"],
+            Trust::Autonomous,
+        ),
         "accounts.update" => write(
             with_id(account_fields()),
             &["id", "name", "type", "currency"],
+            Trust::Confirm,
         ),
         "accounts.show"
-        | "accounts.delete"
         | "categories.show"
-        | "categories.delete"
         | "merchants.show"
         | "merchants.patterns.list"
         | "merchants.rule.show"
         | "transactions.show"
-        | "transfers.show"
-        | "webhooks.delete" => object(json!({ "id": { "type": "integer" } }), &["id"]),
+        | "transfers.show" => object(json!({ "id": { "type": "integer" } }), &["id"]),
+        "categories.delete" | "webhooks.delete" => write(
+            json!({ "id": { "type": "integer" } }),
+            &["id"],
+            Trust::Confirm,
+        ),
         "categories.create" => object(
             json!({
                 "name": { "type": "string" },
@@ -635,10 +660,12 @@ fn schema(name: &str) -> Value {
         "transactions.create" => write(
             transaction_fields(),
             &["type", "amount_minor", "occurred_at", "account_id"],
+            Trust::Autonomous,
         ),
         "transactions.update" => write(
             with_id(transaction_fields()),
             &["id", "type", "amount_minor", "occurred_at", "account_id"],
+            Trust::Autonomous,
         ),
         "transfers.create" => write(
             json!({
@@ -657,6 +684,7 @@ fn schema(name: &str) -> Value {
                 "dest_account_id",
                 "source_amount_minor",
             ],
+            Trust::Confirm,
         ),
         "transfers.fill" => write(
             json!({
@@ -664,6 +692,7 @@ fn schema(name: &str) -> Value {
                 "transaction_id": { "type": "integer" },
             }),
             &["id"],
+            Trust::Confirm,
         ),
         "budgets.view" => object(
             json!({
@@ -680,6 +709,7 @@ fn schema(name: &str) -> Value {
                 "currency": { "type": "string" },
             }),
             &["category_id", "period", "amount_minor", "currency"],
+            Trust::Confirm,
         ),
         "budgets.remove" => write(
             json!({
@@ -687,6 +717,7 @@ fn schema(name: &str) -> Value {
                 "period": { "type": "string" },
             }),
             &["category_id", "period"],
+            Trust::Confirm,
         ),
         "config.update" => write(
             json!({
@@ -695,8 +726,13 @@ fn schema(name: &str) -> Value {
                 "unusual_spend_threshold_minor": { "type": "integer" },
             }),
             &["budget_rollover", "unusual_spend_multiplier"],
+            Trust::Confirm,
         ),
-        "webhooks.create" => write(json!({ "url": { "type": "string" } }), &["url"]),
+        "webhooks.create" => write(
+            json!({ "url": { "type": "string" } }),
+            &["url"],
+            Trust::Confirm,
+        ),
         "insights.weekly" => object(
             json!({
                 "currency": { "type": "string" },
@@ -705,19 +741,10 @@ fn schema(name: &str) -> Value {
             }),
             &["currency"],
         ),
-        "onboarding.provider" => write(
-            json!({
-                "provider": { "type": "string" },
-                "endpoint": { "type": "string" },
-                "classifier_model": { "type": "string" },
-                "reasoning_model": { "type": "string" },
-                "api_key": { "type": "string" },
-            }),
-            &["provider", "classifier_model", "reasoning_model"],
-        ),
         "onboarding.backup" => write(
             json!({ "backup_dir": { "type": "string" } }),
             &["backup_dir"],
+            Trust::Confirm,
         ),
         _ => object(json!({}), &[]),
     }
@@ -792,11 +819,14 @@ mod tests {
     }
 
     #[test]
-    fn a_mutating_tool_accepts_the_two_control_arguments() {
+    fn a_mutating_tool_accepts_a_client_key_and_a_confirm_tool_an_approval_id() {
         let create = schema("transactions.create");
+        let transfer = schema("transfers.create");
 
         assert!(create["properties"]["idempotency_key"].is_object());
-        assert!(create["properties"]["approval_id"].is_object());
+        assert!(create["properties"]["approval_id"].is_null());
+        assert!(transfer["properties"]["idempotency_key"].is_object());
+        assert!(transfer["properties"]["approval_id"].is_object());
         assert!(schema("accounts.list")["properties"]["idempotency_key"].is_null());
     }
 }

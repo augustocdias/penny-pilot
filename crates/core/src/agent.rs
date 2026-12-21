@@ -44,8 +44,12 @@ pub struct Tool {
 ///
 /// Deletes that would destroy history are `never` rather than `confirm`: an account carries the
 /// transactions that name it, and ADR-0011 refuses destructive operations to agents outright.
-/// The first-run flow (`onboarding.*`) is `confirm` because it writes the machine's
-/// `config.toml` and the OS keychain.
+///
+/// Recording spend and correcting what was recorded is `autonomous`, because an agent exists to
+/// keep the ledger current. Moving money, changing a budget or a setting, deleting a category a
+/// rule points at, and adding a webhook are `confirm`: they change what the app will spend or
+/// where it will send data. Provisioning the model provider is `never`, because its API key
+/// belongs in the OS keychain and never in a queue row (ADR-0010).
 pub const TOOLS: &[Tool] = &[
     Tool {
         name: "accounts.list",
@@ -273,7 +277,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "onboarding.provider",
         description: "Configure the model provider for the first run.",
-        trust: Trust::Confirm,
+        trust: Trust::Never,
         read_only: false,
     },
     Tool {
