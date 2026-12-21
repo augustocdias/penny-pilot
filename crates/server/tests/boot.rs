@@ -268,3 +268,30 @@ fn a_backup_retention_of_zero_is_refused() {
         "{error}"
     );
 }
+
+fn boot_unmigrated() -> Application {
+    let dir = tempfile::tempdir().expect("a temp dir").keep();
+    let database = dir.join("penny-pilot.sqlite");
+    let config_path = dir.join("config.toml");
+    let toml = format!("[app]\ndatabase_path = \"{}\"\n", database.display());
+    std::fs::write(&config_path, toml).expect("the config file");
+
+    let config = AppConfig::load(Some(&config_path))
+        .expect("the configuration loads")
+        .with_migrate_on_boot();
+
+    configure_with(
+        config,
+        Models::default(),
+        Arc::new(FakeSecretStore::default()),
+        &dir,
+    )
+    .expect("the application builds")
+    .for_testing(&dir)
+    .create()
+}
+
+#[laravel::test(app = boot_unmigrated)]
+async fn a_serving_boot_migrates_a_new_database(app: Application) {
+    app.get("/api/accounts").await.assert_ok();
+}

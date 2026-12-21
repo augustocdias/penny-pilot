@@ -58,6 +58,10 @@ pub struct AppConfig {
     /// harness can name the file without touching the process environment (ADR-0014).
     #[serde(skip)]
     target: Option<PathBuf>,
+    /// Whether the boot applies pending migrations, so a `serve` on a new or older database
+    /// answers from the current schema instead of failing every request.
+    #[serde(skip)]
+    migrate_on_boot: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -267,6 +271,13 @@ impl AppConfig {
         self
     }
 
+    /// Applies pending migrations when the application boots. Only the process that serves asks
+    /// for it, because two processes must not migrate the same file at once.
+    pub fn with_migrate_on_boot(mut self) -> Self {
+        self.migrate_on_boot = true;
+        self
+    }
+
     /// The file the next start reads: the one this process booted from, else where a first run
     /// writes `config.toml` (ADR-0010).
     pub fn target_file(&self) -> PathBuf {
@@ -405,7 +416,10 @@ impl AppSection {
 
 /// Boot from the XDG `config.toml` and the OS keychain.
 pub fn configure() -> anyhow::Result<ApplicationBuilder> {
-    let config = AppConfig::load(config_path().as_deref())?;
+    let mut config = AppConfig::load(config_path().as_deref())?;
+    if serving() {
+        config = config.with_migrate_on_boot();
+    }
     let secrets: Arc<dyn SecretStore> = KeyringStore::new();
     let key = model_key(&config, secrets.as_ref())?;
     let models = Models::from_settings(&config.model_settings(), key.as_ref());
@@ -437,6 +451,7 @@ pub fn configure_with(
     std::fs::create_dir_all(&logs).with_context(|| format!("creating {}", logs.display()))?;
 
     let env = config.framework_env(base_path);
+    let migrate_on_boot = config.migrate_on_boot;
     let sender = WebhookSender::new();
 
     Ok(Application::configure()
@@ -468,10 +483,17 @@ pub fn configure_with(
             schedule.command("backup").daily();
             schedule.command("alerts:run").daily();
         })
-        .booted(|_| async {
+        .booted(move |_| async move {
             // Fail before serving when SQLite is unusable, and make the first connection
             // apply the pragmas the URL asks for.
             laravel::db::query!("SELECT 1").statement().await?;
+
+            if migrate_on_boot {
+                let ran = laravel::db::migrate().await?;
+                if ran > 0 {
+                    tracing::info!(ran, "Applied pending migrations");
+                }
+            }
 
             // A parked job waits 15 minutes between polls, and a start that brings a model
             // should not (ADR-0007). A database without its tables yet has no job to wake, so a
@@ -544,6 +566,14 @@ pub fn config_file() -> PathBuf {
     project_dirs()
         .map(|dirs| dirs.config_dir().join("config.toml"))
         .unwrap_or_else(|| PathBuf::from("config.toml"))
+}
+
+/// Whether this process runs `serve`: the first argument that is not a flag names the command.
+fn serving() -> bool {
+    std::env::args()
+        .skip(1)
+        .find(|argument| !argument.starts_with('-'))
+        .is_some_and(|command| command == "serve")
 }
 
 fn base_path() -> PathBuf {

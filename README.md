@@ -43,10 +43,11 @@ One binary, four subcommands:
 | `penny-pilot schedule:run` | runs the scheduled tasks that are due |
 | `penny-pilot backup` | snapshots the database into the backup directory |
 
-`penny-pilot migrate` creates the framework's queue tables (`jobs`, `failed_jobs`, batches).
-In production it asks for confirmation; pass `--force` from a script. `queue.concurrency`
-from `config.toml` is passed to the packaged worker; a manual `queue:work` takes
-`--concurrency`.
+`serve` applies pending migrations before it answers, so a new or upgraded database needs no
+separate step. The other commands do not migrate: start `serve` first. `penny-pilot migrate`
+runs the same migrations by hand; in production it asks for confirmation, so pass `--force`
+from a script. `queue.concurrency` from `config.toml` is passed to the packaged worker; a
+manual `queue:work` takes `--concurrency`.
 
 ## Desktop
 
