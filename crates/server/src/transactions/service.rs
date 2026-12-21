@@ -51,10 +51,10 @@ pub async fn replace(id: i64, transaction: NewTransaction) -> Result<Transaction
     check_source(&transaction, Some(id)).await?;
 
     let replaced = transaction.clone().into_transaction(id);
-    // A replace runs the job again when the transaction still needs a category and either lost
-    // the one it had or carries text no run has seen yet (ADR-0007).
+    // A replace runs the job again when the transaction still needs a category and either did
+    // not need one before or carries text no run has seen yet (ADR-0007).
     let reclassify = needs_categorization(&replaced)
-        && (stored.category_id.is_some()
+        && (!needs_categorization(&stored)
             || classification_inputs(&stored) != classification_inputs(&replaced));
 
     if !Transactions.replace(id, &transaction).await? {

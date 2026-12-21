@@ -426,6 +426,74 @@ async fn a_transaction_edited_into_splits_is_not_categorized(
     Ok(())
 }
 
+#[laravel::test(app = boot_with_a_model)]
+async fn a_replace_that_keeps_the_splits_enqueues_no_job(app: Application) -> laravel::Result<()> {
+    db::migrate().await?;
+
+    let account = account(&app).await;
+    let food = category(&app, "Food").await;
+    let transport = category(&app, "Transport").await;
+    let splits = json!({
+        "splits": [
+            { "category_id": food, "amount_minor": 3000 },
+            { "category_id": transport, "amount_minor": 1999 },
+        ]
+    });
+    let saved = save(&app, account, splits.clone()).await;
+    let id = saved["id"].as_i64().expect("an id");
+    app.assert_database_empty("jobs").await;
+
+    replace(&app, id, account, splits).await;
+
+    app.assert_database_empty("jobs").await;
+    let row = transaction(&app, id).await;
+    assert_eq!(row["category_id"], serde_json::Value::Null);
+    assert_eq!(row["splits"].as_array().expect("the split lines").len(), 2);
+
+    Ok(())
+}
+
+#[laravel::test(app = boot_with_a_model_that_suggests_leisure)]
+async fn a_replace_that_removes_the_splits_enqueues_the_job(
+    app: Application,
+) -> laravel::Result<()> {
+    db::migrate().await?;
+
+    let account = account(&app).await;
+    let food = category(&app, "Food").await;
+    let transport = category(&app, "Transport").await;
+
+    // The split lines name their own categories, so the saved transaction needs no job.
+    let saved = save(
+        &app,
+        account,
+        json!({
+            "splits": [
+                { "category_id": food, "amount_minor": 3000 },
+                { "category_id": transport, "amount_minor": 1999 },
+            ]
+        }),
+    )
+    .await;
+    let id = saved["id"].as_i64().expect("an id");
+    app.assert_database_empty("jobs").await;
+
+    // Without the splits and without a category, nothing names a category any more.
+    replace(&app, id, account, json!({})).await;
+    app.assert_database_count("jobs", 1).await;
+
+    app.command("queue:work --stop-when-empty")
+        .await
+        .assert_successful();
+
+    // The model answers Leisure, so the category does not come from the dropped splits.
+    let leisure = category(&app, "Leisure").await;
+    assert_eq!(transaction(&app, id).await["category_id"], leisure);
+    app.assert_database_empty("jobs").await;
+
+    Ok(())
+}
+
 #[laravel::test(app = boot_with_a_model_that_suggests_leisure)]
 async fn a_taught_merchant_rule_runs_before_the_model(app: Application) -> laravel::Result<()> {
     db::migrate().await?;
