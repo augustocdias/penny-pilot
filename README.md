@@ -137,8 +137,30 @@ launchctl print gui/$(id -u)/com.pennypilot.schedule
 ```
 
 The agent appends its output to `~/Library/Logs/penny-pilot-schedule.log`, so a backup that
-fails shows up there. `nix build` on NixOS ships a systemd timer that runs the same command
-every minute.
+fails shows up there. On NixOS the flake's module ships a systemd timer that runs the same
+command every minute.
+
+## Nix
+
+The flake builds `packages.server` (the `penny-pilot` binary), `packages.app` (the
+`penny-pilot-desktop` client) and `packages.default`, which holds both. Its NixOS module has one
+switch per half:
+
+```nix
+imports = [ penny-pilot.nixosModules.default ];
+services.penny-pilot = {
+  enable = true; # server, queue worker and the minutely scheduler
+  settings.model.provider = "ollama";
+  # API keys for openai/anthropic, as files outside the store (systemd `LoadCredential=`).
+  credentials = { };
+  memoryMax = "512M"; # systemd MemoryMax= per unit; null (the default) leaves them unlimited
+};
+programs.penny-pilot.enable = true; # the desktop client
+```
+
+The module writes `settings` to a read-only `/etc/penny-pilot/config.toml`, keeps state in
+`/var/lib/penny-pilot`, and sets `MALLOC_ARENA_MAX=2`: glibc otherwise keeps one heap per busy
+thread and never returns it after a burst of requests.
 
 ### Restore
 
