@@ -269,6 +269,27 @@ fn a_backup_retention_of_zero_is_refused() {
     );
 }
 
+#[test]
+fn the_systemone_schema_needs_the_ollama_provider() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join("config.toml");
+
+    std::fs::write(
+        &path,
+        "[model]\nprovider = \"openai\"\nclassifier_schema = \"systemone\"\n",
+    )
+    .expect("the config file");
+    let error = AppConfig::load(Some(&path)).expect_err("openai serves no /v1/systemone");
+    assert!(error.to_string().contains("classifier_schema"), "{error}");
+
+    std::fs::write(
+        &path,
+        "[model]\nprovider = \"ollama\"\nclassifier_schema = \"systemone\"\n",
+    )
+    .expect("the config file");
+    AppConfig::load(Some(&path)).expect("ollama serves System One");
+}
+
 fn boot_unmigrated() -> Application {
     let dir = tempfile::tempdir().expect("a temp dir").keep();
     let database = dir.join("penny-pilot.sqlite");

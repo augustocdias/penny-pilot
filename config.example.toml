@@ -26,6 +26,10 @@ provider = "none"
 # endpoint = "https://api.openai.com/v1"
 # classifier_model = "gpt-5-mini"
 # reasoning_model = "gpt-5"
+# How the classifier is asked: `chat` (the provider's chat API) or `systemone`, the System One
+# decision API (`/v1/systemone`) that decision models such as `clef-2` answer. `systemone`
+# needs the `ollama` provider; the reasoning role always uses chat.
+classifier_schema = "chat"
 confidence_threshold = 0.7
 
 [webhook]

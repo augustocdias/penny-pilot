@@ -12,7 +12,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::{ConvertEmptyStringsToNull, TrimStrings};
 use penny_pilot_adapters::credential_files::CredentialFiles;
 use penny_pilot_adapters::keyring_store::KeyringStore;
-use penny_pilot_adapters::model::{ModelSettings, Models, Provider};
+use penny_pilot_adapters::model::{ClassifierSchema, ModelSettings, Models, Provider};
 use penny_pilot_adapters::webhook::WebhookSender;
 use penny_pilot_core::Secret;
 use penny_pilot_core::ports::SecretStore;
@@ -98,6 +98,8 @@ pub struct ModelSection {
     pub classifier_model: Option<String>,
     #[serde(default)]
     pub reasoning_model: Option<String>,
+    #[serde(default)]
+    pub classifier_schema: ClassifierSchema,
     #[serde(default = "default_confidence_threshold")]
     pub confidence_threshold: f32,
 }
@@ -168,6 +170,7 @@ impl Default for ModelSection {
             endpoint: None,
             classifier_model: None,
             reasoning_model: None,
+            classifier_schema: ClassifierSchema::Chat,
             confidence_threshold: default_confidence_threshold(),
         }
     }
@@ -315,6 +318,15 @@ impl AppConfig {
             )));
         }
 
+        if self.model.classifier_schema == ClassifierSchema::Systemone
+            && self.model.provider != Provider::Ollama
+        {
+            return Err(ConfigError::Invalid(format!(
+                "`model.classifier_schema` is `systemone`, which only `ollama` serves, but `model.provider` is `{}`",
+                self.model.provider.as_str()
+            )));
+        }
+
         if self.app.bind.parse::<std::net::SocketAddr>().is_err() {
             return Err(ConfigError::Invalid(format!(
                 "`app.bind` must be an IP address and port such as `127.0.0.1:8787`, not `{}`",
@@ -345,6 +357,7 @@ impl AppConfig {
             endpoint: self.model.endpoint.clone(),
             classifier_model: self.model.classifier_model.clone(),
             reasoning_model: self.model.reasoning_model.clone(),
+            classifier_schema: self.model.classifier_schema,
         }
     }
 

@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::thread::JoinHandle;
 
 use chrono::NaiveDate;
-use penny_pilot_adapters::model::{ModelSettings, Models, Provider};
+use penny_pilot_adapters::model::{ClassifierSchema, ModelSettings, Models, Provider};
 use penny_pilot_core::Error;
 use penny_pilot_core::Secret;
 use penny_pilot_core::ask::Kind;
@@ -91,6 +91,7 @@ fn settings(provider: Provider, endpoint: &str, model: Option<&str>) -> ModelSet
         endpoint: Some(endpoint.to_owned()),
         classifier_model: model.map(str::to_owned),
         reasoning_model: model.map(str::to_owned),
+        classifier_schema: ClassifierSchema::Chat,
     }
 }
 
@@ -155,6 +156,7 @@ fn each_role_resolves_from_its_own_model() {
             endpoint: None,
             classifier_model: Some("llama3".to_owned()),
             reasoning_model: None,
+            classifier_schema: ClassifierSchema::Chat,
         },
         None,
     );
@@ -417,4 +419,107 @@ async fn a_confidence_outside_zero_to_one_is_refused() {
 
     assert!(matches!(error, Error::Backend(_)), "{error}");
     server.join().expect("the stub server");
+}
+
+fn systemone(endpoint: &str) -> ModelSettings {
+    ModelSettings {
+        classifier_schema: ClassifierSchema::Systemone,
+        ..settings(Provider::Ollama, endpoint, Some("decision-test"))
+    }
+}
+
+#[tokio::test]
+async fn systemone_asks_one_choice_over_the_categories() {
+    let (endpoint, server) = stub(
+        "200 OK",
+        r#"{"model":"decision-test","answers":{"category":{"type":"choice","choice":"Food","probabilities":{"Food":0.91,"Leisure":0.06,"Transport":0.03},"confidence":0.8}},"usage":{"input_tokens":90,"output_tokens":1}}"#,
+    );
+    let models = Models::from_settings(&systemone(&endpoint), None);
+    let mut offered = categories();
+    offered.push("Food".to_owned());
+
+    let suggestion = models
+        .classifier()
+        .classify(" Continente ", &offered)
+        .await
+        .expect("the suggestion");
+
+    // The chosen category's own probability, not the answer's margin-based confidence.
+    assert_eq!(suggestion.category, "Food");
+    assert_eq!(suggestion.confidence, 0.91);
+
+    let request = server.join().expect("the stub server");
+    assert!(
+        request.head.starts_with("POST /v1/systemone "),
+        "{}",
+        request.head
+    );
+    assert_eq!(
+        request.body,
+        json!({
+            "model": "decision-test",
+            "state": "Continente",
+            "questions": {
+                "category": {
+                    "type": "choice",
+                    "instructions": "Which of the user's spending categories fits a bank transaction from this merchant?",
+                    "criteria": {"Food": null, "Leisure": null, "Transport": null},
+                },
+            },
+            "keep_alive": "5m",
+        })
+    );
+    // The reasoning role keeps the chat API.
+    assert_eq!(models.reasoning().name(), "ollama");
+}
+
+#[tokio::test]
+async fn systemone_refuses_an_answer_it_cannot_read() {
+    for reply in [
+        r#"{"answers":{"category":{"type":"choice","choice":"Food","probabilities":{"Food":1.5}}}}"#,
+        r#"{"answers":{"category":{"type":"choice","choice":"Food","probabilities":{}}}}"#,
+        r#"{"answers":{}}"#,
+    ] {
+        let (endpoint, server) = stub("200 OK", reply);
+        let models = Models::from_settings(&systemone(&endpoint), None);
+
+        let error = models
+            .classifier()
+            .classify("Continente", &categories())
+            .await
+            .expect_err("no usable choice");
+
+        assert!(matches!(error, Error::Backend(_)), "{reply}: {error}");
+        server.join().expect("the stub server");
+    }
+}
+
+#[tokio::test]
+async fn systemone_needs_two_categories_and_only_classifies() {
+    // Nothing may connect: the listener never accepts.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free local port");
+    listener
+        .set_nonblocking(true)
+        .expect("a non-blocking listener");
+    let endpoint = format!(
+        "http://{}",
+        listener.local_addr().expect("the bound address")
+    );
+    let classifier = Models::from_settings(&systemone(&endpoint), None);
+    let classifier = classifier.classifier();
+
+    assert!(matches!(
+        classifier
+            .classify("Continente", &["Food".to_owned()])
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        classifier.answer("How much?").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(
+        listener.accept().is_err(),
+        "no request without a choice to make"
+    );
 }
