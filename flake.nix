@@ -73,6 +73,9 @@
             ];
             # The cargo hook links system libraries through pkg-config.
             buildInputs = [ pkgs.sqlite ] ++ desktopInputs;
+            # The webhook and model HTTP clients refuse to build without a CA store, and the
+            # build sandbox has none.
+            nativeCheckInputs = [ pkgs.cacert ];
             # nixpkgs' cargo hook sets AWS_LC_SYS_USE_SYSTEM=1 and expects a system AWS-LC;
             # this project builds the bundled one, so override the hook after it runs.
             preBuild = ''
