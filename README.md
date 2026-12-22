@@ -78,11 +78,13 @@ multiplier and absolute threshold, and `GET /api/webhooks` lists the per-user we
 change applies without a restart. A webhook stores its URL alone; its retry policy stays in
 `config.toml`.
 
-Secrets never enter `config.toml` or the database. They live in the OS keychain (macOS
-Keychain, Linux Secret Service) behind `core::ports::SecretStore`, and `Secret`'s `Debug`
-prints a placeholder. The entry names follow the provider: `openai_api_key`,
-`anthropic_api_key`. A configured provider without its key in the keychain stops the server
-at startup.
+Secrets never enter `config.toml` or the database. They live behind
+`core::ports::SecretStore`, and `Secret`'s `Debug` prints a placeholder. When the process has
+`$CREDENTIALS_DIRECTORY` (systemd's `LoadCredential=`), each secret is the file of that name
+in it, and the store is read-only: onboarding reuses the deployed key and refuses a new one
+with 409. Otherwise secrets live in the OS keychain (macOS Keychain, Linux Secret Service).
+The names follow the provider: `openai_api_key`, `anthropic_api_key`. A configured provider
+without its key stops the server at startup.
 
 ## First run
 

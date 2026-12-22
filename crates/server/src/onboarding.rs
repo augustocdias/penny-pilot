@@ -210,7 +210,7 @@ impl ProviderInput {
     }
 }
 
-/// Stores the submitted key in the OS keychain, or accepts one already there, so changing the
+/// Stores the submitted key in the secret store, or accepts one already there, so changing the
 /// model names does not ask for the key again (ADR-0010).
 fn keep_key(setup: &ProviderSetup, secrets: &Arc<dyn SecretStore>) -> laravel::Result<()> {
     let Some(name) = setup.provider.secret_key() else {
@@ -220,7 +220,11 @@ fn keep_key(setup: &ProviderSetup, secrets: &Arc<dyn SecretStore>) -> laravel::R
     if let Some(api_key) = setup.api_key.as_deref() {
         return secrets
             .set(name, &Secret::new(api_key))
-            .map_err(|error| storage_error(error.to_string()));
+            .map_err(|error| match error {
+                // A deployed credential file is read-only; its owner changes it at the source.
+                penny_pilot_core::Error::Invalid(message) => owner_edits(message),
+                other => storage_error(other.to_string()),
+            });
     }
 
     match secrets.get(name) {
@@ -228,7 +232,7 @@ fn keep_key(setup: &ProviderSetup, secrets: &Arc<dyn SecretStore>) -> laravel::R
         Ok(None) => Err(invalid(
             "api_key",
             format!(
-                "`{}` needs its API key; it goes to the OS keychain, never to `config.toml`.",
+                "`{}` needs its API key; it goes to the OS keychain or a credential file, never to `config.toml`.",
                 setup.provider.as_str()
             ),
         )

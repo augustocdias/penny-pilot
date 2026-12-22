@@ -10,6 +10,7 @@ use directories::ProjectDirs;
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::{ConvertEmptyStringsToNull, TrimStrings};
+use penny_pilot_adapters::credential_files::CredentialFiles;
 use penny_pilot_adapters::keyring_store::KeyringStore;
 use penny_pilot_adapters::model::{ModelSettings, Models, Provider};
 use penny_pilot_adapters::webhook::WebhookSender;
@@ -414,13 +415,17 @@ impl AppSection {
     }
 }
 
-/// Boot from the XDG `config.toml` and the OS keychain.
+/// Boot from the XDG `config.toml` and the secret store: systemd's credential files when the
+/// unit provides them, the OS keychain otherwise (ADR-0010).
 pub fn configure() -> anyhow::Result<ApplicationBuilder> {
     let mut config = AppConfig::load(config_path().as_deref())?;
     if serving() {
         config = config.with_migrate_on_boot();
     }
-    let secrets: Arc<dyn SecretStore> = KeyringStore::new();
+    let secrets: Arc<dyn SecretStore> = match CredentialFiles::from_env() {
+        Some(files) => files,
+        None => KeyringStore::new(),
+    };
     let key = model_key(&config, secrets.as_ref())?;
     let models = Models::from_settings(&config.model_settings(), key.as_ref());
 
@@ -517,7 +522,7 @@ pub fn configure_with(
         .with_migrations(crate::migrations()))
 }
 
-/// The key a configured provider needs, read from the OS keychain (ADR-0010).
+/// The key a configured provider needs, read from the secret store (ADR-0010).
 fn model_key(config: &AppConfig, secrets: &dyn SecretStore) -> Result<Option<Secret>, ConfigError> {
     let Some(key) = config.model.provider.secret_key() else {
         return Ok(None);
@@ -528,7 +533,7 @@ fn model_key(config: &AppConfig, secrets: &dyn SecretStore) -> Result<Option<Sec
         .map_err(|error| ConfigError::Secret(error.to_string()))
 }
 
-/// A configured provider needs its key in the OS keychain before the server starts, so a
+/// A configured provider needs its key in the secret store before the server starts, so a
 /// missing key is a startup error rather than a runtime surprise (ADR-0010).
 fn require_model_key(config: &AppConfig, secrets: &dyn SecretStore) -> Result<(), ConfigError> {
     let Some(key) = config.model.provider.secret_key() else {
@@ -537,8 +542,9 @@ fn require_model_key(config: &AppConfig, secrets: &dyn SecretStore) -> Result<()
 
     if model_key(config, secrets)?.is_none() {
         return Err(ConfigError::Invalid(format!(
-            "`model.provider` is `{}`, but there is no `{key}` in the OS keychain",
-            config.model.provider.as_str()
+            "`model.provider` is `{}`, but there is no `{key}` in the OS keychain or `${}`",
+            config.model.provider.as_str(),
+            CredentialFiles::ENV
         )));
     }
 
